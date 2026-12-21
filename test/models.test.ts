@@ -264,3 +264,24 @@ test('a failed write leaves no temporary file in the data folder, and the kept f
   assert.deepEqual(readdirSync(other), [LEARNED_FILE], 'the temporary file is removed');
   assert.equal(readFileSync(join(dir, LEARNED_FILE), 'utf8'), before);
 });
+
+test('S9: past the cap the oldest kept id the latest report does not name goes first; one it names stays', () => {
+  const r = (value: string, id: string) => ({ value, resolvedModel: id, description: '', supportedEffortLevels: ['low'], supportsThinkingOff: false });
+  const kept = Array.from({ length: 50 }, (_, i) => r(`a${i}`, `claude-k-${i}`));
+  const out = mergeReportedModels(kept, [r('new', 'claude-n-1'), r('a5', 'claude-k-5')]);
+  assert.equal(out.length, 50);
+  assert.ok(!out.some((m) => m.resolvedModel === 'claude-k-49'));
+  assert.ok(out.some((m) => m.resolvedModel === 'claude-k-5') && out[0]!.resolvedModel === 'claude-n-1');
+});
+
+test('S9: a failed write of the learned models leaves no temporary file', { skip: process.platform === 'win32' }, () => {
+  const dir = mkdtempSync(join(tmpdir(), 'pc-models-'));
+  try {
+    mkdirSync(join(dir, LEARNED_FILE));
+    writeFileSync(join(dir, LEARNED_FILE, 'x'), '');
+    assert.throws(() => writeLearnedModels(dir, [{ value: 'opus', resolvedModel: 'claude-opus-5-7', description: '', supportedEffortLevels: [], supportsThinkingOff: false }]));
+    assert.deepEqual(readdirSync(dir), [LEARNED_FILE]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
