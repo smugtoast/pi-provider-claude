@@ -914,7 +914,8 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     let followUps = 0;
     const total = () => {
       usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
-      // The models cost 0 (a subscription), so this stays 0 unless the owner gives them a price in models.json or turns on
+      // The models cost 0 (a subscription), so this stays 0 unless the owner gives them a price in pi's own models.json (not the
+      // extension's learned-models file of the same name) or turns on
       // the API-equivalent cost in /claude-settings.
       piAi.calculateCost(priced, usage);
     };
