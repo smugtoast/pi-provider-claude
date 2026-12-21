@@ -225,6 +225,8 @@ type Pooled = ClaudeProcess & {
   marks: Mark[];
   /** The digest of what it has seen, kept so each answer's mark feeds only what is new. */
   rolling: RollingDigest;
+  /** pi's conversation went on without the tool results it awaits: it is no longer kept for as long as a tool may take. */
+  left?: boolean;
   /** Why the provider ended it, for the trace; none: it exited on its own. */
   endCause?: string;
   /** When it was started: a `/claude-logout` after that keeps what it holds of the conversation out of the saved files. */
@@ -381,13 +383,22 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     });
   }
 
+  /** Whether it waits for a tool of a conversation that has not gone on without it. */
+  const waits = (p: Pooled) => p.awaiting.length > 0 && !p.left;
+  /**
+   * This session's conversation is not the one this process has seen. An idle one is retired. One that awaits a tool result
+   * is only marked: the tool may still be running (another history of the session does not say it ended), and its result
+   * goes on in this process if it comes; if not, it is closed after `idleMs`, or before the others when the pool is full.
+   */
+  const leaveBehind = (p: Pooled) => { if (p.awaiting.length) p.left = true; else retire(p, 'session-sibling'); };
+
   /** Background work starts with the first turn, never when the extension loads. */
   function start() {
     if (started) return;
     started = true;
-    // A process waiting for one of pi's tools is kept as long as the tool may take; an idle one for idleMs, or
-    // oneShotIdleMs when it started with no tools.
-    const expired = (p: Pooled) => Date.now() - p.lastUsed > (p.awaiting.length ? 24 * 3600_000 : p.oneShot ? oneShotIdleMs : idleMs);
+    // A process waiting for one of pi's tools is kept as long as the tool may take, unless pi's conversation went on
+    // without it; an idle one for idleMs, or oneShotIdleMs when it started with no tools.
+    const expired = (p: Pooled) => Date.now() - p.lastUsed > (waits(p) ? 24 * 3600_000 : p.oneShot ? oneShotIdleMs : idleMs);
     reap = setInterval(() => {
       for (const p of pool) if (!p.busy && expired(p)) retire(p, 'idle-timeout');
       // What was kept for a conversation that is not used again goes an hour after its last use, with no turn to sweep it.
@@ -657,13 +668,13 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
         if (opts.sessionId !== undefined) {
           for (const p of pool) {
             const sameKind = tools.length > 0 && !p.oneShot || p.oneShot && p.system[0] === spawned.system[0];
-            if (p.session === opts.sessionId && p.configKey === configKey && sameKind && !p.busy && !p.awaiting.length) retire(p, 'session-sibling');
+            if (p.session === opts.sessionId && p.configKey === configKey && sameKind && !p.busy) leaveBehind(p);
           }
         }
         if (pool.size >= maxProcesses) {
-          // One-shot processes first, then the least recently used, and one that waits for a tool only when nothing
-          // else can go.
-          const idle = [...pool].filter((p) => !p.busy).sort((a, b) => Number(a.awaiting.length > 0) - Number(b.awaiting.length > 0)
+          // One pi's conversation left behind with a tool call first, then one-shot processes, then the least recently
+          // used, and one that waits for a tool only when nothing else can go.
+          const idle = [...pool].filter((p) => !p.busy).sort((a, b) => Number(waits(a)) - Number(waits(b)) || Number(b.left === true) - Number(a.left === true)
             || Number(b.oneShot) - Number(a.oneShot) || a.lastUsed - b.lastUsed)[0];
           if (idle) retire(idle, 'pool-eviction');
         }
@@ -742,14 +753,14 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     const firstDiff = (p: Pooled) => p.seen.findIndex((f, i) => i < fps.length && f !== fps[i]);
     // pi's history is not what this process has seen (it holds a turn pi's history lacks, as after a side turn pi did not
     // keep, or pi went back or branched): it is never continued. A process of this session that a new process of a
-    // conversation with tools would retire as its sibling (`retire(p, 'session-sibling')` below, same conditions) is
+    // conversation with tools would retire as its sibling (`leaveBehind` below, same conditions) is
     // retired now instead, so the new process waits for it to exit and resumes the transcript it keeps, cut at the last
-    // answer pi's history shares with it, not rebuilt from pi's messages. Other sessions' processes, one-shot calls and
-    // processes with a tool call pending are left as they were. The leading system message is not compared: after a
+    // answer pi's history shares with it, not rebuilt from pi's messages. Other sessions' processes and
+    // one-shot calls are left as they were; one with a tool call pending is only marked (see `leaveBehind`). The leading system message is not compared: after a
     // compaction pi's one leading message holds the base prompt and every later system message, so it is not the one the
     // process started with, and the process would be left to its idle timeout.
     const leftHistory = (p: Pooled) => {
-      if (session !== undefined && p.session === session && !oneShot && !p.oneShot && p.configKey === configKey && !p.awaiting.length) retire(p, 'session-sibling');
+      if (session !== undefined && p.session === session && !oneShot && !p.oneShot && p.configKey === configKey) leaveBehind(p);
     };
     for (const p of pool) {
       // One that ended by itself may not have exited yet (it is still keeping its transcript): a process of this conversation waits for that.
@@ -789,6 +800,7 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
       const capped = following.length > 0 && !within(p.reminded, toolReminder.length);
       if (fits && answered && onlyThose && !capped) {
         p.busy = true;
+        p.left = false;
         await updateOrRetire(p, want, skip);
         const input = following.length ? [...(toolReminder ? [{ type: 'text', text: toolReminder }] : []), ...(toAnthropic(following)[0]?.content ?? [])] : [];
         await payload([...answers.map((m: any) => ({ type: 'tool_result', tool_use_id: toolId(m.toolCallId) })), ...input]);
