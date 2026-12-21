@@ -116,7 +116,7 @@ Install the pi extension pi-provider-claude for me. Do not change anything until
 
 ## What it does
 
-- Serves Claude models (Opus, Fable, Sonnet, Haiku) to pi through one warm Claude Code process per conversation, so the prompt cache keeps being read. A new process resumes Claude Code's own transcript of the conversation. [How it works](docs/how-it-works.md)
+- Serves Claude models (Opus, Fable, Sonnet, Haiku) to pi through one warm Claude Code process per conversation, so the prompt cache keeps being read. The models the pinned Claude Code reports are offered too, so a new release's models need no change here. A new process resumes Claude Code's own transcript of the conversation. [How it works](docs/how-it-works.md)
 - pi runs every tool: Claude Code's own tools are off and pi's tools reach Claude through an in-process MCP bridge. pi's approvals, extensions and subagents apply.
 - Adds two web tools, `claude_web_search` and `claude_web_fetch`, that use Claude Code's own web search and fetch on the same sign-in. [Web tools](docs/web-tools.md)
 - Summarizes a long conversation left idle shortly before its 1-hour prompt cache expires, without writing the cache again. [Idle compaction](docs/idle-compaction.md)

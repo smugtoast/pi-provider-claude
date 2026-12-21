@@ -36,7 +36,8 @@
 // (`repeatReport` sends it again as it was, which Claude Code does not do, to see how a reader treats a report read again).
 // `resetsAt` adds the plan window's reset time to the billing report; `rateLimit` merges any other fields into it.
 // `limit` is a rate_limit_info sent with status `rejected`, followed by an error result, as when the plan limit is reached.
-// An entry may list `refuseModels`, which `set_model` refuses, and `models`, which `initialize` reports; and `exitDelayMs`, how
+// An entry may list `refuseModels`, which `set_model` refuses, and `models`, which `initialize` reports (as the real binary does, in
+// the shape `value`, `resolvedModel`, `displayName`, `description`, `supportedEffortLevels`, `supportsThinkingOff`; with an `account` too); and `exitDelayMs`, how
 // long the process takes to exit once it is told to (an interrupt, or the end of its input): a slow retiring process.
 // `exitAfterMessage` ends the process right after the message and its billing report (exit code `crashCode`, default 3).
 // `initDelayMs` is how long `initialize` takes to answer: a slow process start.
@@ -312,7 +313,8 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       entry = script.findIndex((e) => !e.match || system.includes(e.match));
       log({ kind: 'initialize', system, systemPrompt: r.systemPrompt, appendSystemPrompt: r.appendSystemPrompt, sdkMcpServers: r.sdkMcpServers });
       if (script[entry].initDelayMs) await sleep(script[entry].initDelayMs);
-      ok({ commands: [], models: script[entry].models ?? [] });
+      // Besides the models, the response carries the account, as Claude Code's does: the extension must never keep it.
+      ok({ commands: [], models: script[entry].models ?? [], account: { email: 'fake-account@example.invalid' }, stored_login_organization_uuid: '00000000-0000-4000-8000-0000000000aa' });
       started = (async () => {
         await mcp('initialize', { protocolVersion: '2025-06-18' });
         await listTools();

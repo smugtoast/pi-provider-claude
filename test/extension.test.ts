@@ -858,6 +858,179 @@ test('context window 1M in /claude-settings registers the provider again with 1M
   assert.deepEqual(new Set(pi.providers[2]!.getModels().map((m) => m.contextWindow)), new Set([400_000]));
 });
 
+// ---- the models Claude Code reports (S2-S6, D3, D4) ----
+
+const reportOf = (resolvedModel: string, value: string, description: string, extra: Record<string, unknown> = {}) => ({
+  value, resolvedModel, displayName: value, description, supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'], supportsAdaptiveThinking: true, supportsAutoMode: true, supportsThinkingOff: false, ...extra,
+});
+/** What Claude Code 2.1.354 reports, and then a release that moved `opus` on and added a model. */
+const REPORT_NOW = [reportOf('claude-opus-5-6', 'default', 'Opus 5.6 · x'), reportOf('claude-opus-5-6', 'opus', 'Opus 5.6 · x'), reportOf('claude-sonnet-5-6', 'sonnet', 'Sonnet 5.6 · x'), reportOf('claude-haiku-5-5', 'haiku', 'Haiku 5.5 · x')];
+const REPORT_NEXT = [reportOf('claude-opus-5-7', 'default', 'Opus 5.7 · x'), reportOf('claude-opus-5-7', 'opus', 'Opus 5.7 · x'), reportOf('claude-sonnet-5-6', 'sonnet', 'Sonnet 5.6 · x'), reportOf('claude-haiku-5-5', 'haiku', 'Haiku 5.5 · x')];
+const modelsFile = (paths: DataPaths) => join(paths.data, 'models.json');
+const lastIds = (pi: ReturnType<typeof load>) => pi.providers.at(-1)!.getModels().map((m) => m.id);
+
+test('S2, D3: a model Claude Code reports that pi lacks is offered at once: the provider is registered again, with the same window, and a turn runs it by its real id', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  install(paths, [{ models: REPORT_NEXT, steps: [{ text: 'Hello.' }, { text: 'Again.' }] }]);
+  const pi = load(paths);
+  assert.equal(pi.providers.length, 1);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  assert.equal(pi.providers.length, 2, 'registered again once Claude Code reported a new model');
+  assert.deepEqual(lastIds(pi), ['claude-opus-5-7', ...PLUGIN_MODELS], 'the static list stays, the model of the default alias first');
+  const added = pi.providers[1]!.getModels().find((m) => m.id === 'claude-opus-5-7')!;
+  assert.deepEqual([added.name, added.contextWindow], ['Claude Opus 5.7', 400_000]);
+  await turn(pi.providers[1]!, [user('Hi again')], 'session-2', 'claude-opus-5-7');
+  const spawned = readFileSync(join(paths.configDir, 'log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l)).filter((l) => l.kind === 'spawn');
+  assert.equal(spawned.at(-1).args[spawned.at(-1).args.indexOf('--model') + 1], 'claude-opus-5-7', 'Claude Code is given the real id, not the alias');
+  await pi.emit('session_shutdown');
+});
+
+test('D3: a report that changes nothing offered, or one a process of the same release repeats, does not register the provider again', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  install(paths, [{ models: REPORT_NOW, steps: [{ text: 'One.' }, { text: 'Two.' }] }]);
+  const pi = load(paths);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  assert.equal(pi.providers.length, 1, 'the static list already has every model of the report');
+  await turn(pi.providers[0]!, [user('Hi again')], 'session-2');
+  assert.equal(pi.providers.length, 1);
+  await pi.emit('session_shutdown');
+});
+
+test('D4: the report is kept as model metadata only, and a pi that starts later offers its models before any process starts', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  install(paths, [{ models: REPORT_NEXT, steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths);
+  assert.equal(existsSync(modelsFile(paths)), false, 'nothing is written before a report');
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('session_shutdown');
+  const text = readFileSync(modelsFile(paths), 'utf8');
+  assert.ok(!text.includes('fake-account@example.invalid') && !text.includes('0000000000aa') && !text.includes('account'), 'no account data');
+  if (process.platform !== 'win32') assert.equal(statSync(modelsFile(paths)).mode & 0o077, 0, 'private to the owner');
+  assert.deepEqual(JSON.parse(text).models.map((m: { value: string; resolvedModel: string }) => [m.value, m.resolvedModel]), REPORT_NEXT.map((m) => [m.value, m.resolvedModel]));
+  const next = load(paths);
+  assert.equal(next.providers.length, 1, 'registered once, at load, with the models learned before');
+  assert.deepEqual(lastIds(next), ['claude-opus-5-7', ...PLUGIN_MODELS]);
+  assert.equal(readdirSync(paths.data).filter((n) => n.includes('models')).length, 1, 'no temporary file is left');
+});
+
+test('D3: a model the report does not name stays offered, and a changed window keeps the learned models', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  install(paths, [{ models: REPORT_NEXT, steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths, { selects: ['Context window', '1M', 'Done'] });
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.commands.get('claude-settings').handler('', pi.ctx);
+  assert.equal(pi.providers.length, 3);
+  assert.deepEqual(lastIds(pi), ['claude-opus-5-7', ...PLUGIN_MODELS]);
+  assert.deepEqual(new Set(pi.providers[2]!.getModels().map((m) => m.contextWindow)), new Set([1_000_000]));
+  assert.ok(lastIds(pi).includes('claude-opus-5-5') && lastIds(pi).includes('claude-sonnet-5-5'), 'Opus 5.5 and Sonnet 5.5 are not named by the report and stay');
+  await pi.emit('session_shutdown');
+});
+
+/** One pi on a data folder, its Claude Code reporting `models`: runs one turn so the process reports, then ends the session. */
+async function report(paths: DataPaths, models: unknown[]) {
+  install(paths, [{ models, steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('session_shutdown');
+  return pi;
+}
+
+test('S9: a report adds to the models kept: the older and the newer model are both offered, the newest default first, in this pi and in the next', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NOW);
+  const second = await report(paths, REPORT_NEXT);
+  assert.deepEqual(lastIds(second), ['claude-opus-5-7', ...PLUGIN_MODELS], 'Opus 5.6 (static, no longer `opus`) and the new Opus 5.7 are offered, 5.7 first');
+  assert.ok(lastIds(second).includes('claude-opus-5-6'));
+  const next = load(paths);
+  assert.equal(next.providers.length, 1);
+  assert.deepEqual(lastIds(next), ['claude-opus-5-7', ...PLUGIN_MODELS]);
+});
+
+test('S9: a learned model a later report stops naming stays offered, and the `default` follows the latest report', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NEXT);
+  const later = [reportOf('claude-opus-5-8', 'default', 'Opus 5.8 · x'), reportOf('claude-opus-5-8', 'opus', 'Opus 5.8 · x'), reportOf('claude-sonnet-5-6', 'sonnet', 'Sonnet 5.6 · x')];
+  const second = await report(paths, later);
+  assert.deepEqual(lastIds(second), ['claude-opus-5-8', ...PLUGIN_MODELS, 'claude-opus-5-7'], 'Opus 5.7 stays, no longer first');
+  const text = JSON.parse(readFileSync(modelsFile(paths), 'utf8')) as { models: { value: string; resolvedModel: string }[] };
+  assert.deepEqual(text.models.filter((m) => m.value === 'default').map((m) => m.resolvedModel), ['claude-opus-5-8'], 'one default in the file: the latest');
+  assert.ok(text.models.some((m) => m.resolvedModel === 'claude-opus-5-7'));
+  assert.deepEqual(lastIds(load(paths)), ['claude-opus-5-8', ...PLUGIN_MODELS, 'claude-opus-5-7']);
+});
+
+test('S9: a pi that started before another pi kept a model does not drop it from models.json when its own report does not name it', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  const early = load(paths);
+  await report(paths, REPORT_NEXT);
+  const later = [reportOf('claude-opus-5-8', 'default', 'Opus 5.8 · x'), reportOf('claude-opus-5-8', 'opus', 'Opus 5.8 · x')];
+  install(paths, [{ models: later, steps: [{ text: 'Hello.' }] }]);
+  await turn(early.providers[0]!, [user('Hi')]);
+  await early.emit('session_shutdown');
+  const kept = (JSON.parse(readFileSync(modelsFile(paths), 'utf8')) as { models: { resolvedModel: string }[] }).models.map((m) => m.resolvedModel);
+  assert.ok(kept.includes('claude-opus-5-7'), 'the model the other pi kept stays in the file');
+  assert.ok(kept.includes('claude-opus-5-8'));
+  assert.deepEqual(lastIds(load(paths)).slice(0, 1), ['claude-opus-5-8'], 'the latest report keeps the default');
+});
+
+test('S9: a report that adds nothing to what is kept neither rewrites models.json nor registers the provider again', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NEXT);
+  const before = [readFileSync(modelsFile(paths), 'utf8'), statSync(modelsFile(paths)).ino];
+  await new Promise((r) => setTimeout(r, 20));
+  install(paths, [{ models: REPORT_NEXT, steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('session_shutdown');
+  assert.equal(pi.providers.length, 1, 'registered once, at load');
+  assert.deepEqual([readFileSync(modelsFile(paths), 'utf8'), statSync(modelsFile(paths)).ino], before, 'the file was not written again');
+});
+
+test('S9: a report that changes only metadata pi does not offer rewrites the file but does not register the provider again', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NEXT);
+  const before = readFileSync(modelsFile(paths), 'utf8');
+  install(paths, [{ models: REPORT_NEXT.map((m) => ({ ...m, description: m.description.replace('· x', '· other words') })), steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('session_shutdown');
+  assert.equal(pi.providers.length, 1);
+  assert.notEqual(readFileSync(modelsFile(paths), 'utf8'), before, 'the newest metadata is kept');
+});
+
+test('S6, D4: with no models in the report, nothing is written and the static list stays; a cache that is unreadable is ignored', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  install(paths, [{ steps: [{ text: 'Hello.' }] }]);
+  mkdirSync(paths.data, { recursive: true });
+  writeFileSync(modelsFile(paths), '{ not json');
+  const pi = load(paths);
+  assert.deepEqual(lastIds(pi), PLUGIN_MODELS);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  assert.equal(pi.providers.length, 1);
+  assert.equal(readFileSync(modelsFile(paths), 'utf8'), '{ not json', 'a report with no models leaves the file alone');
+  await pi.emit('session_shutdown');
+});
+
+test('S6: a Claude Code whose initialize fails offers the static list, and the failure is the one the turn already reports', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  const pi = load(paths);
+  const r = await turn(pi.providers[0]!, [user('Hi')]);
+  assert.equal(r.msg.stopReason, 'error', 'no binary: the turn fails as before');
+  assert.equal(pi.providers.length, 1);
+  assert.deepEqual(lastIds(pi), PLUGIN_MODELS);
+  assert.equal(existsSync(modelsFile(paths)), false);
+});
+
+test('D4: a report that cannot be kept (the file cannot be written) still offers the models in this pi', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  install(paths, [{ models: REPORT_NEXT, steps: [{ text: 'Hello.' }] }]);
+  mkdirSync(join(modelsFile(paths), 'not-a-file'), { recursive: true });
+  const pi = load(paths);
+  const r = await turn(pi.providers[0]!, [user('Hi')]);
+  assert.equal(r.msg.stopReason, 'stop');
+  assert.deepEqual(lastIds(pi), ['claude-opus-5-7', ...PLUGIN_MODELS]);
+  await pi.emit('session_shutdown');
+});
+
 test('with the web tools on, a session that left them out (pi --tools) is not changed', async () => {
   const pi = load(dataPaths(join(scratch('ppc-ext-'), 'data')), {}, ['read']);
   pi.active.splice(1);

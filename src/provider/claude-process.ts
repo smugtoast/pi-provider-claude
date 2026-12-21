@@ -14,6 +14,7 @@ import { readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { canonical, toolId, userBlocks, type ImagePart, type TextPart } from './history.ts';
+import { parseReportedModels, type ReportedModel } from '../models.ts';
 import { hideAccountEmail } from '../privacy.ts';
 
 export type McpTool = { name: string; description: string; inputSchema: unknown };
@@ -50,6 +51,12 @@ export interface ClaudeLaunch {
   platform?: string;
   /** Starts the process (default: `child_process.spawn`); a test replaces it. */
   spawn?: typeof spawn;
+  /**
+   * Given the models Claude Code reports in the response to `initialize`, once, when the start succeeded and the report names
+   * at least one usable model. Only what `parseReportedModels` keeps is given: the response also carries the account, which
+   * is never read. A failure of the listener is ignored.
+   */
+  onModels?: (models: ReportedModel[]) => void;
 }
 
 export const SERVER = 'pi';
@@ -260,6 +267,8 @@ export class ClaudeProcess {
     const prompt = launch.claudeCodeContext ? { appendSystemPrompt: launch.systemPrompt } : { systemPrompt: [launch.systemPrompt] };
     this.ready = this.request({ subtype: 'initialize', sdkMcpServers: [SERVER], ...prompt }).then((r) => {
       if (r.subtype !== 'success') throw new Error(`claude refused to start: ${r.error}`);
+      const models = parseReportedModels(r.response?.models);
+      if (models.length) try { launch.onModels?.(models); } catch { /* the report only helps the model list */ }
     });
     this.ready.catch(() => {});
   }

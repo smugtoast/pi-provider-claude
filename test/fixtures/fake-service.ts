@@ -7,7 +7,7 @@ import { normalizeContext, type AssistantMessageEvent, type Message, type Simple
 import { runCommand } from '../../src/command.ts';
 import { dataPaths } from '../../src/env.ts';
 import { claudeModel } from '../../src/models.ts';
-import { openClaudeService, type ExtraUsageHooks } from '../../src/provider/provider.ts';
+import { openClaudeService, type ExtraUsageHooks, type ServiceOptions } from '../../src/provider/provider.ts';
 import type { ClaudeSettings, ExtraUsageMode } from '../../src/settings.ts';
 import { scratch } from './scratch.ts';
 
@@ -26,14 +26,14 @@ export const text = (t: string) => ({ type: 'text', text: t });
  * A service whose `claude` is the fake following `script`. `log()` is what the fake was given, `trace()` the trace of session
  * `s1`, and `logout()` runs `/claude-logout` as the extension does: after it the binary lookup says "not signed in".
  */
-export function setup(script: unknown[], options: { mode?: ExtraUsageMode; extraUsage?: ExtraUsageHooks } = {}) {
+export function setup(script: unknown[], options: { mode?: ExtraUsageMode; extraUsage?: ExtraUsageHooks; onModels?: ServiceOptions['onModels'] } = {}) {
   const root = scratch('ppc-service-');
   const paths = dataPaths(join(root, 'data'));
   mkdirSync(paths.configDir, { recursive: true });
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   // As the extension's: a turn that finds no sign-in says so before anything starts.
   let signedIn = true;
-  const service = openClaudeService({ paths, binary: async () => { if (!signedIn) throw new Error(NOT_SIGNED_IN); return FAKE; }, settings: () => settings(options.mode), extraUsage: options.extraUsage });
+  const service = openClaudeService({ paths, binary: async () => { if (!signedIn) throw new Error(NOT_SIGNED_IN); return FAKE; }, settings: () => settings(options.mode), extraUsage: options.extraUsage, onModels: options.onModels });
   const logFile = join(paths.configDir, 'log.jsonl');
   const log = (): any[] => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
   const traceFile = join(paths.data, 'trace', 's1.jsonl');
