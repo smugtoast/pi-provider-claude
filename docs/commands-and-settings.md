@@ -28,7 +28,7 @@ The saved transcript of a conversation (see [Where the cache is not read](how-it
 
 The models accept 1M tokens. pi compacts the conversation when it nears the window the models declare (by `compaction.reserveTokens`, 16,384 tokens by default), and Claude Code's own compaction is off, so pi owns it.
 
-pi's thinking level is sent as Claude Code's effort, with the same levels pi offers for these models through Anthropic's API. Opus 5.5, Sonnet 5.5, Fable and Haiku 5.5 always think with Claude Code (the API or Claude Code does not turn it off), so pi does not offer "off" for them and uses `low` instead; Opus 5 and Sonnet 5 offer it. Changing the level mid-conversation works, but Claude Code sends it as a new request setting, so the cached conversation is written again once.
+pi's thinking level is sent as Claude Code's effort, with the same levels pi offers for these models through Anthropic's API. Opus 5.6, Opus 5.5, Sonnet 5.6, Sonnet 5.5, Fable and Haiku 5.5 always think with Claude Code (the API or Claude Code does not turn it off), so pi does not offer "off" for them and uses `low` instead; Opus 5 and Sonnet 5 offer it. Changing the level mid-conversation works, but Claude Code sends it as a new request setting, so the cached conversation is written again once.
 
 - `400K` (the default) declares 400,000 tokens, so pi compacts near 400K, as Claude Code does on 1M models since 2.1.334.
 - `1M` declares the models' full window, so pi compacts near 1M.

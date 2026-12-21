@@ -49,7 +49,7 @@ Also, not compared in the benchmark:
 - Platform: Linux x64 or arm64 (glibc) is stable. macOS and Windows are experimental: see [docs/install.md](docs/install.md#platforms).
 
 `/claude-login` downloads Claude Code once, after you say yes:
-about 157 MB, 309 MB on disk, on x64; 161 MB and 332 MB on arm64.
+about 158 MB, 311 MB on disk, on x64; 162 MB and 334 MB on arm64.
 
 ## Install
 
@@ -76,18 +76,18 @@ Install it as a package in Gentle Shell, not with `-e`, so subagents load it too
 In pi (or Gentle Shell):
 
 1. Run `/claude-login`. It asks before it downloads Claude Code, then runs Claude Code's own sign-in: open the URL it shows and paste the code from the browser.
-2. Pick a model of the `claude-subscription` provider, such as `claude-opus-5-5`, with `/model`.
+2. Pick a model of the `claude-subscription` provider, such as `claude-opus-5-6`, with `/model`.
 
 ```text
 /claude-login        sign in (asks before the download)
-/model               choose claude-subscription / claude-opus-5-5
+/model               choose claude-subscription / claude-opus-5-6
 /claude-status       version, signed in or not, plan usage, settings
 ```
 
 To run one prompt without the interface:
 
 ```sh
-pi --model claude-subscription/claude-opus-5-5 -p "read package.json and summarize it"
+pi --model claude-subscription/claude-opus-5-6 -p "read package.json and summarize it"
 ```
 
 Until you sign in, a turn ends with an error that tells you to run `/claude-login`. Nothing downloads on its own.
@@ -121,7 +121,7 @@ Install the pi extension pi-provider-claude for me. Do not change anything until
 - Adds two web tools, `claude_web_search` and `claude_web_fetch`, that use Claude Code's own web search and fetch on the same sign-in. [Web tools](docs/web-tools.md)
 - Summarizes a long conversation left idle shortly before its 1-hour prompt cache expires, without writing the cache again. [Idle compaction](docs/idle-compaction.md)
 - Shows plan usage in `/claude-status`, in pi's footer and in Gentle Shell's usage panel, and asks before a request is billed to Extra Usage. [Plan usage and cost](docs/plan-usage-and-cost.md)
-- Uses a pinned Claude Code release (2.1.353) from the npm registry, checked against a pinned hash.
+- Uses a pinned Claude Code release (2.1.354) from the npm registry, checked against a pinned hash.
 - Keeps your sign-in in a folder of its own, separate from your `~/.claude`. [Where data lives](docs/data-and-privacy.md)
 
 ## Commands

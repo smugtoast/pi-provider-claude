@@ -3,8 +3,8 @@
 import { homedir } from 'node:os';
 import { join, win32 } from 'node:path';
 
-/** The Claude Code release this extension is built and tested against (the `latest` channel on 2026-12-18). */
-export const CLAUDE_CODE_VERSION = '2.1.353';
+/** The Claude Code release this extension is built and tested against (asked for by version on 2026-12-21). */
+export const CLAUDE_CODE_VERSION = '2.1.354';
 
 /** The provider id pi's model selection names. */
 export const PROVIDER_ID = 'claude-subscription';
