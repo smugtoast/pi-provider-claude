@@ -1,6 +1,12 @@
 // The models this provider serves: Claude Code's current models in pi-ai's
 // Model shape. The thinking-level maps are pi-ai's for the same Anthropic models (1.5.2 to
 // 1.10), so pi offers the same levels: `off: null` where thinking cannot be turned off, and pi moves "off" up to `low`.
+//
+// Claude Code also reports its own models in the `initialize` response (`models`): the ones it names that this list lacks
+// are offered too (see `claudeModels`), so a Claude Code update brings its new models without a change here. The static
+// list below is never replaced by that report: a model Claude Code stops naming stays offered.
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Model } from '@earendil-works/pi-ai';
 import { API_ID, PROVIDER_ID } from './env.ts';
 
@@ -27,8 +33,86 @@ const ENTRIES: Entry[] = [
  */
 const NO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
-/** The models, declaring `contextWindow` tokens: pi compacts the conversation when it nears that. */
-export const claudeModels = (contextWindow: number): Model<string>[] => ENTRIES.map((e) => ({
+/**
+ * What Claude Code says of one model in `initialize.models`, cut down to what the extension uses (nothing of the account is in
+ * it). `value` is Claude Code's alias (`opus`, `default`), `resolvedModel` the real model id; only the real id is ever offered.
+ */
+export type ReportedModel = { value: string; resolvedModel: string; description: string; supportedEffortLevels: string[]; supportsThinkingOff: boolean };
+
+const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+/** A real Claude model id: `claude-opus-5-6`, `claude-sonnet-4-5-20250929`. An alias (`opus`) or a variant (`opus[1m]`) is not one. */
+const MODEL_ID = /^claude-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** The most models read from a report or the cache, and the longest text kept of one: Claude Code names a handful. */
+const MAX_REPORTED = 50;
+const MAX_TEXT = 200;
+
+/** The usable entries of `initialize.models` (or of the cache); anything that is not what Claude Code sends is dropped, never thrown on. */
+export function parseReportedModels(raw: unknown): ReportedModel[] {
+  const list = Array.isArray(raw) ? raw : (raw as { models?: unknown } | null)?.models;
+  if (!Array.isArray(list)) return [];
+  const found: ReportedModel[] = [];
+  for (const item of list) {
+    if (found.length >= MAX_REPORTED) break;
+    const e = item as Partial<Record<keyof ReportedModel, unknown>> | null;
+    if (!e || typeof e !== 'object' || typeof e.value !== 'string' || typeof e.resolvedModel !== 'string') continue;
+    const levels = Array.isArray(e.supportedEffortLevels) ? e.supportedEffortLevels : [];
+    found.push({
+      value: e.value.slice(0, MAX_TEXT), resolvedModel: e.resolvedModel.slice(0, MAX_TEXT),
+      description: typeof e.description === 'string' ? e.description.slice(0, MAX_TEXT) : '',
+      supportedEffortLevels: EFFORT_LEVELS.filter((level) => levels.includes(level)),
+      supportsThinkingOff: e.supportsThinkingOff === true,
+    });
+  }
+  return found;
+}
+
+/** "Opus 5.6 · For complex work" as "Claude Opus 5.6"; the id when the description does not start with a model name. */
+const nameOf = (r: ReportedModel): string => {
+  const name = /^([A-Za-z]+ \d+(?:\.\d+)*)(?: ·|$)/.exec(r.description)?.[1];
+  return name ? `Claude ${name}` : r.resolvedModel;
+};
+
+/** pi's levels for a learned model: those Claude Code lists, "off" only when it can think off, and never "minimal" (as for every model here). */
+const levelMapOf = (r: ReportedModel): Entry['thinkingLevelMap'] => ({
+  ...(r.supportsThinkingOff ? {} : { off: null }), minimal: null,
+  low: r.supportedEffortLevels.includes('low') ? 'low' : null, medium: r.supportedEffortLevels.includes('medium') ? 'medium' : null, high: r.supportedEffortLevels.includes('high') ? 'high' : null,
+  ...(r.supportedEffortLevels.includes('xhigh') ? { xhigh: 'xhigh' } : {}), ...(r.supportedEffortLevels.includes('max') ? { max: 'max' } : {}),
+});
+
+/**
+ * The static entries, then the reported models whose real id they lack, one entry per id; the model of Claude Code's `default`
+ * alias first when it is among them (pi takes the first model when none is set). A static entry keeps its own name and levels.
+ */
+const merged = (reported: readonly ReportedModel[]): Entry[] => {
+  const entries = [...ENTRIES];
+  for (const r of reported) {
+    if (MODEL_ID.test(r.resolvedModel) && !entries.some((e) => e.id === r.resolvedModel)) entries.push({ id: r.resolvedModel, name: nameOf(r), thinkingLevelMap: levelMapOf(r) });
+  }
+  const first = entries.findIndex((e) => e.id === reported.find((r) => r.value === 'default')?.resolvedModel);
+  return first > 0 ? [entries[first]!, ...entries.filter((_, i) => i !== first)] : entries;
+};
+
+/** The file in the data folder that keeps the last report, as model metadata only, so a pi that starts later offers its models at once. */
+export const LEARNED_FILE = 'models.json';
+
+/** The last report kept in `dataDir`; none when the file is missing or unreadable. */
+export function readLearnedModels(dataDir: string): ReportedModel[] {
+  try { return parseReportedModels(JSON.parse(readFileSync(join(dataDir, LEARNED_FILE), 'utf8'))); } catch { return []; }
+}
+
+/** Keeps `models` in `dataDir` (made if missing), private to the owner, written whole and renamed into place. It throws when it cannot write. */
+export function writeLearnedModels(dataDir: string, models: readonly ReportedModel[]): void {
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const temp = join(dataDir, `.${LEARNED_FILE}.${process.pid}`);
+  writeFileSync(temp, JSON.stringify({ models }) + '\n', { mode: 0o600 });
+  renameSync(temp, join(dataDir, LEARNED_FILE));
+}
+
+/**
+ * The models, declaring `contextWindow` tokens: pi compacts the conversation when it nears that. `reported` is what Claude Code
+ * named in `initialize` (see `parseReportedModels`): its models the static list lacks are added, and none is taken away.
+ */
+export const claudeModels = (contextWindow: number, reported: readonly ReportedModel[] = []): Model<string>[] => merged(reported).map((e) => ({
   id: e.id,
   name: e.name,
   api: API_ID,
@@ -43,4 +127,4 @@ export const claudeModels = (contextWindow: number): Model<string>[] => ENTRIES.
   maxTokens: 128_000,
 }));
 
-export const claudeModel = (id: string, contextWindow = 1_000_000): Model<string> | undefined => claudeModels(contextWindow).find((m) => m.id === id);
+export const claudeModel = (id: string, contextWindow = 1_000_000, reported: readonly ReportedModel[] = []): Model<string> | undefined => claudeModels(contextWindow, reported).find((m) => m.id === id);

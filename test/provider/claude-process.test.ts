@@ -8,6 +8,7 @@ import { join, win32 } from 'node:path';
 import { after, test as nodeTest } from 'node:test';
 import { scriptTest as test } from '../fixtures/platform.ts';
 import { ClaudeProcess } from '../../src/provider/claude-process.ts';
+import type { ReportedModel } from '../../src/models.ts';
 import { until } from '../fixtures/until.ts';
 
 const roots: string[] = [];
@@ -26,6 +27,71 @@ function launch(script: string) {
   chmodSync(claudePath, 0o755);
   return new ClaudeProcess({ claudePath, env: { PATH: process.env.PATH ?? '' }, model: 'm', systemPrompt: 'p', tools: [], cwd: root, runDir: root });
 }
+
+// ---- the models of the initialize response (D1) ----
+
+/** A process whose stand-in answers `initialize` with `response` (a JSON control response body), then waits for its input to end. */
+function initializing(response: string, onModels: (models: ReportedModel[]) => void) {
+  const root = scratch();
+  const claudePath = join(root, 'claude');
+  writeFileSync(claudePath, `#!/bin/sh\nread line\necho '{"type":"control_response","response":${response.replace(/'/g, "'\\''")}}'\ncat >/dev/null\n`);
+  chmodSync(claudePath, 0o755);
+  return new ClaudeProcess({ claudePath, env: { PATH: process.env.PATH ?? '' }, model: 'm', systemPrompt: 'p', tools: [], cwd: root, runDir: root, onModels });
+}
+const MODEL = { value: 'opus', resolvedModel: 'claude-opus-5-7', displayName: 'Opus', description: 'Opus 5.7 · x', supportedEffortLevels: ['low', 'max'], supportsThinkingOff: false, supportsEffort: true };
+
+test('D1: the models of a successful initialize are reported once, as the extension reads them, without the account Claude Code also sends', { timeout: 10_000 }, async () => {
+  const seen: ReportedModel[][] = [];
+  const proc = initializing(JSON.stringify({ subtype: 'success', request_id: 'pi-1', response: {
+    models: [MODEL, 'junk', { value: 'bad' }], account: { email: 'someone@example.invalid' }, stored_login_organization_uuid: '00000000-0000-4000-8000-000000000002',
+  } }), (models) => seen.push(models));
+  try {
+    await proc.ready;
+    assert.deepEqual(seen, [[{ value: 'opus', resolvedModel: 'claude-opus-5-7', description: 'Opus 5.7 · x', supportedEffortLevels: ['low', 'max'], supportsThinkingOff: false }]]);
+    assert.ok(!JSON.stringify(seen).includes('someone@example.invalid'), 'nothing of the account is kept');
+  } finally {
+    proc.kill();
+    await proc.exited;
+  }
+});
+
+test('D1, S6: an initialize with no models, an empty list, or a failure reports nothing; a start that fails still fails as before', { timeout: 10_000 }, async () => {
+  for (const response of [
+    { subtype: 'success', request_id: 'pi-1', response: {} },
+    { subtype: 'success', request_id: 'pi-1', response: { models: [] } },
+    { subtype: 'success', request_id: 'pi-1', response: { models: 'opus' } },
+    { subtype: 'success', request_id: 'pi-1' },
+  ]) {
+    const seen: unknown[] = [];
+    const proc = initializing(JSON.stringify(response), (models) => seen.push(models));
+    try {
+      await proc.ready;
+      assert.deepEqual(seen, [], JSON.stringify(response));
+    } finally {
+      proc.kill();
+      await proc.exited;
+    }
+  }
+  const seen: unknown[] = [];
+  const failed = initializing(JSON.stringify({ subtype: 'error', request_id: 'pi-1', error: 'no', response: { models: [MODEL] } }), (models) => seen.push(models));
+  try {
+    await assert.rejects(failed.ready, /claude refused to start: no/);
+    assert.deepEqual(seen, []);
+  } finally {
+    failed.kill();
+    await failed.exited;
+  }
+});
+
+test('D1: a listener that throws never fails the process start', { timeout: 10_000 }, async () => {
+  const proc = initializing(JSON.stringify({ subtype: 'success', request_id: 'pi-1', response: { models: [MODEL] } }), () => { throw new Error('listener'); });
+  try {
+    await proc.ready;
+  } finally {
+    proc.kill();
+    await proc.exited;
+  }
+});
 
 test('each wait for the next event removes its abort listener once it resolves', { timeout: 10_000 }, async () => {
   const proc = launch(`for i in 1 2 3 4 5; do sleep 0.05; echo '{"type":"tick"}'; done; cat >/dev/null`);

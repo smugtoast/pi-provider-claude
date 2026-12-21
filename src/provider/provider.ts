@@ -55,6 +55,7 @@ import {
 } from '../billing.ts';
 import type { BinaryNote } from '../binary.ts';
 import { apiListRates, withListRates, type RatesLookup } from '../cost.ts';
+import type { ReportedModel } from '../models.ts';
 import { reportedUsage } from '../usage.ts';
 import { readClaudeSettings, type ClaudeSettings } from '../settings.ts';
 import { isAlive } from '../process-tree.ts';
@@ -108,6 +109,8 @@ export interface ServiceOptions {
   rates?: RatesLookup;
   /** Told why, each time a turn with the API-equivalent cost on could not be priced because the catalog could not be read. */
   onCostUnpriced?: (reason: string) => void;
+  /** Given the models each new Claude Code process reports in its `initialize` response, once per process (see `ClaudeLaunch.onModels`). */
+  onModels?: (models: ReportedModel[]) => void;
   /**
    * The most characters of `<system-reminder>` blocks one warm process is sent for system prompt changes, unless the
    * conversation a new process would rewrite is larger: then that size is the limit. Past it, a new process starts with the
@@ -528,6 +531,7 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
         const base = {
           claudePath, env: claudeEnv(paths, maxTokens ? { CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(maxTokens) } : {}, { ...process.env, ...opts.env }),
           model: model.id, systemPrompt, claudeCodeContext: current.claudeCodeContext, tools, effort, cwd, runDir,
+          ...(options.onModels ? { onModels: options.onModels } : {}),
         };
         const launch = (extra: { session?: string; resume?: { id: string; at: string }; systemPrompt?: string }, capture?: string[],
           held: Held = { keys: system.keys, spawned: system.keys.length, reminded: 0 }): Pooled => {
