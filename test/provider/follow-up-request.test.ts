@@ -97,12 +97,13 @@ test('A: Claude Code slow to ask again after an empty reply (a loaded machine): 
   } finally { await env.service.close(); }
 });
 
-test('A: the turn\'s usage counts both requests', async () => {
+test('A: the turn\'s usage counts both requests, and its total is the context of the last one', async () => {
   const env = setup([{ steps: [{ empty: true, usage: { input_tokens: 7, cache_read_input_tokens: 100, cache_creation_input_tokens: 5 } },
     { text: 'The real answer.', usage: { input_tokens: 3, output_tokens: 9, cache_read_input_tokens: 200, cache_creation_input_tokens: 11 } }] }]);
   try {
     const r = await step(env, [user('Hello')]);
-    assert.deepEqual([r.msg.usage.input, r.msg.usage.output, r.msg.usage.cacheRead, r.msg.usage.cacheWrite, r.msg.usage.totalTokens], [10, 9, 300, 16, 335]);
+    assert.deepEqual([r.msg.usage.input, r.msg.usage.output, r.msg.usage.cacheRead, r.msg.usage.cacheWrite, r.msg.usage.totalTokens], [10, 9, 300, 16, 223],
+      'pi reads totalTokens as the size of the context: two requests that read the same conversation are not twice the context');
     assert.equal(env.trace().find((e) => e.event === 'turn-end').cacheRead, 300, 'the trace counts both too');
   } finally { await env.service.close(); }
 });

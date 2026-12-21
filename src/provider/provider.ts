@@ -913,7 +913,10 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     let shown = false;
     let followUps = 0;
     const total = () => {
-      usage.totalTokens = usage.input + usage.output + usage.cacheRead + usage.cacheWrite;
+      // pi reads the total as the size of the context (its footer and its automatic compaction), so it is that of the
+      // response that is streaming: each response of a turn reads the whole conversation again. The counters stay sums.
+      const context = own.input + own.output + own.cacheRead + own.cacheWrite;
+      if (context > 0) usage.totalTokens = context;
       // The models cost 0 (a subscription), so this stays 0 unless the owner gives them a price in pi's own models.json (not the
       // extension's learned-models file of the same name) or turns on
       // the API-equivalent cost in /claude-settings.
