@@ -16,11 +16,11 @@ A local checkout works too: `pi install ./pi-provider-claude`. In Gentle Shell, 
 ## First use
 
 1. Run `/claude-login`. It asks before downloading Claude Code (the sizes are below), then runs Claude Code's sign-in: open the URL it shows, and paste the code from the browser.
-2. Pick a model of the `claude-subscription` provider, such as `claude-opus-5-5` (the one pi takes when no model is set).
+2. Pick a model of the `claude-subscription` provider, such as `claude-opus-5-6` (the one pi takes when no model is set).
 
 Until you sign in, a turn on these models ends with an error that tells you to run `/claude-login`. Nothing downloads on its own.
 
-The models are `claude-opus-5-5`, `claude-fable-5-2`, `claude-fable-5-1`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5`, `claude-opus-5` and `claude-sonnet-5`.
+The models are `claude-opus-5-6`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-fable-5-1`, `claude-sonnet-5-6`, `claude-sonnet-5-5`, `claude-haiku-5-5`, `claude-fable-5`, `claude-opus-5` and `claude-sonnet-5`.
 
 ## Platforms
 

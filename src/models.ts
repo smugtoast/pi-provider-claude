@@ -6,11 +6,13 @@ import { API_ID, PROVIDER_ID } from './env.ts';
 
 type Entry = { id: string; name: string; thinkingLevelMap: Model<string>['thinkingLevelMap'] };
 
-// Opus 5.5 first: pi takes the first model when none is set (as Gentle Shell's subagents without a route do).
+// Opus 5.6 first (Claude Code 2.1.354's default): pi takes the first model when none is set (as Gentle Shell's subagents without a route do).
 const ENTRIES: Entry[] = [
+  { id: 'claude-opus-5-6', name: 'Claude Opus 5.6', thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } },
   { id: 'claude-opus-5-5', name: 'Claude Opus 5.5', thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } },
   { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', thinkingLevelMap: { off: null, xhigh: 'xhigh', max: 'max' } },
   { id: 'claude-fable-5-1', name: 'Claude Fable 5.1', thinkingLevelMap: { off: null, xhigh: 'xhigh', max: 'max' } },
+  { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6', thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } },
   { id: 'claude-sonnet-5-5', name: 'Claude Sonnet 5.5', thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } },
   // pi-ai offers "off" here (the API takes it), but Claude Code 2.1.346 keeps thinking on, so it would run at medium.
   { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', thinkingLevelMap: { off: null, minimal: null, low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' } },
