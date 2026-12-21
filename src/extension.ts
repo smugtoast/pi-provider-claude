@@ -339,9 +339,10 @@ export function createExtension(options: ExtensionOptions = {}) {
     };
     // A new Claude Code process reports its models (src/models.ts): the report joins the ones kept (a model a later release no
     // longer names stays offered), the file is written when that changes it, and the provider is registered again when it changes
-    // the models offered, as for a changed window. The kept file holds model metadata only.
+    // the models offered, as for a changed window. The kept file holds model metadata only. The file is read again first: another
+    // pi on the same data folder may have kept a model since this one started, and writing this pi's list alone would drop it.
     const learn = (reported: ReportedModel[]) => {
-      const next = mergeReportedModels(learned, reported);
+      const next = mergeReportedModels(mergeReportedModels(learned, readLearnedModels(paths.data)), reported);
       if (JSON.stringify(next) === JSON.stringify(learned)) return;
       const before = learned;
       learned = next;

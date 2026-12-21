@@ -958,6 +958,20 @@ test('S9: a learned model a later report stops naming stays offered, and the `de
   assert.deepEqual(lastIds(load(paths)), ['claude-opus-5-8', ...PLUGIN_MODELS, 'claude-opus-5-7']);
 });
 
+test('S9: a pi that started before another pi kept a model does not drop it from models.json when its own report does not name it', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  const early = load(paths);
+  await report(paths, REPORT_NEXT);
+  const later = [reportOf('claude-opus-5-8', 'default', 'Opus 5.8 · x'), reportOf('claude-opus-5-8', 'opus', 'Opus 5.8 · x')];
+  install(paths, [{ models: later, steps: [{ text: 'Hello.' }] }]);
+  await turn(early.providers[0]!, [user('Hi')]);
+  await early.emit('session_shutdown');
+  const kept = (JSON.parse(readFileSync(modelsFile(paths), 'utf8')) as { models: { resolvedModel: string }[] }).models.map((m) => m.resolvedModel);
+  assert.ok(kept.includes('claude-opus-5-7'), 'the model the other pi kept stays in the file');
+  assert.ok(kept.includes('claude-opus-5-8'));
+  assert.deepEqual(lastIds(load(paths)).slice(0, 1), ['claude-opus-5-8'], 'the latest report keeps the default');
+});
+
 test('S9: a report that adds nothing to what is kept neither rewrites models.json nor registers the provider again', async () => {
   const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   await report(paths, REPORT_NEXT);
