@@ -18,7 +18,7 @@ import { CLAUDE_CODE_VERSION, dataPaths, PROVIDER_ID, type DataPaths } from './e
 import { gentleConfigHome, syncOverlay } from './gentle-shell.ts';
 import { registerIdleCompaction } from './idle-compaction.ts';
 import { priceAtListRates, type RatesLookup } from './cost.ts';
-import { claudeModels } from './models.ts';
+import { claudeModels, readLearnedModels, writeLearnedModels, type ReportedModel } from './models.ts';
 import { missingPiApis, piTooOldMessage, runningPiVersion } from './pi-check.ts';
 import { reasoned } from './provider/observe.ts';
 import { openClaudeService, type ClaudeService } from './provider/provider.ts';
@@ -295,7 +295,7 @@ export function createExtension(options: ExtensionOptions = {}) {
     // two writers would each count the size of a file on their own and not share its cap.
     let sharedTrace: Trace | undefined;
     const trace = () => sharedTrace ??= (options.openTrace ?? openTrace)(paths, () => readClaudeSettings(paths.data));
-    const open = () => service ??= openClaudeService({ paths, binary: (note) => foundBinary(note), extraUsage, trace: trace(), onRateLimit: (info, model) => planUsage.record(info, Date.now(), model), ...(options.rates ? { rates: options.rates } : {}), onCostUnpriced: costUnpriced });
+    const open = () => service ??= openClaudeService({ paths, binary: (note) => foundBinary(note), extraUsage, trace: trace(), onModels: (models) => learn(models), onRateLimit: (info, model) => planUsage.record(info, Date.now(), model), ...(options.rates ? { rates: options.rates } : {}), onCostUnpriced: costUnpriced });
     pi.on('session_shutdown', async (_event, ctx) => {
       // The footer status ends with the session; a binary check still running publishes nothing after this.
       generation++;
@@ -321,17 +321,30 @@ export function createExtension(options: ExtensionOptions = {}) {
       // The sign-in is Claude Code's own, in its own folder; pi holds no key. Always configured, so a turn without the
       // binary or the sign-in can say to run /claude-login.
       auth: { apiKey: { name: 'Claude Code sign-in (/claude-login)', resolve: async () => ({ auth: {}, source: 'Claude Code login (/claude-login)' }) } },
-      // The context window of the settings: pi compacts the conversation when it nears it.
-      models: claudeModels(CONTEXT_WINDOW_TOKENS[window]),
+      // The context window of the settings: pi compacts the conversation when it nears it. The static list, and the models
+      // Claude Code last reported that it lacks (src/models.ts).
+      models: claudeModels(CONTEXT_WINDOW_TOKENS[window], learned),
       api: { stream: streamSimple, streamSimple },
     });
     let window = readClaudeSettings(paths.data).contextWindow;
+    // The models Claude Code reported the last time any pi of this data folder started a process: read now, so the models are
+    // offered before a process starts. A missing or unreadable file is no models.
+    let learned: ReportedModel[] = readLearnedModels(paths.data);
     pi.registerProvider(providerFor(window));
     // A changed window registers the provider again, which pi applies at once (the warm processes are unaffected).
     const declareWindow = (next: ContextWindow) => {
       if (next === window) return;
       window = next;
       pi.registerProvider(providerFor(next));
+    };
+    // A new Claude Code process reports its models (src/models.ts): a changed report is kept for the next pi, and the provider
+    // is registered again when it changes the models offered, as for a changed window. The kept file holds model metadata only.
+    const learn = (reported: ReportedModel[]) => {
+      if (JSON.stringify(reported) === JSON.stringify(learned)) return;
+      const offered = JSON.stringify(claudeModels(0, learned));
+      learned = reported;
+      try { writeLearnedModels(paths.data, reported); } catch { /* the models are offered for this pi all the same */ }
+      if (JSON.stringify(claudeModels(0, learned)) !== offered) pi.registerProvider(providerFor(window));
     };
     // Another pi may have changed it since this one started.
     pi.on('session_start', () => declareWindow(readClaudeSettings(paths.data).contextWindow));

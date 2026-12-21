@@ -24,6 +24,14 @@ Claude Code puts your account's email in front of each conversation, for commit 
 
 The saved transcript of a conversation (see [Where the cache is not read](how-it-works.md#where-the-cache-is-not-read)) holds what Claude Code added to it, your email among it when the context was on. It is therefore resumed only with the same setting it was saved with: after you switch Claude Code context on or off, the next new process of a conversation rebuilds it from pi's messages (`nativeMiss: context-changed` in the trace, which `/claude-trace` shows as `rebuilt: context-changed`) and the cache is written again once, rather than the other setting's notes reaching the model.
 
+## Models
+
+pi offers the models in the extension's own list (`src/models.ts`) and the ones the pinned Claude Code reports. Each Claude Code process, when it starts, answers `initialize` with the models it serves (an alias such as `opus` or `default`, the real model id it resolves to, the effort levels the model takes and whether its thinking can be turned off). A model whose real id (`claude-opus-5-7`) the list lacks is added with that id, so a Claude Code update that serves a new model brings it to pi without a change here. The list is only ever added to: a model Claude Code stops naming (it moved `opus` and `sonnet` to 5.6 in 2.1.354) stays offered, and no id is offered twice. Claude Code is always started with the real id, never the alias, so a conversation does not change model when a release moves an alias. The model of Claude Code's `default` alias comes first, as pi takes the first model when none is set.
+
+A model learned this way gets its thinking levels from what Claude Code reports: the levels it lists, "off" only when it reports that thinking can be turned off, and never "minimal". Its name is the one in Claude Code's description ("Claude Opus 5.7"), or its id when the description has none. With the API-equivalent cost on, it is priced like the newest model of its family in pi's catalog that is not newer ([Plan usage and cost](plan-usage-and-cost.md)).
+
+pi offers the new model once a process has started (the first turn after the update), without a restart: the provider is registered again, as for a change of the context window. The last report is kept in `models.json` ([What the extension keeps](data-and-privacy.md)), so the next pi offers those models at once. If the report is missing, empty or cannot be read, the list stays as the extension declares it.
+
 ## The context window
 
 The models accept 1M tokens. pi compacts the conversation when it nears the window the models declare (by `compaction.reserveTokens`, 16,384 tokens by default), and Claude Code's own compaction is off, so pi owns it.
