@@ -2,7 +2,8 @@
 // (test/fixtures/fake-claude.mjs, whose script entry may list `models`): handed to the host once per process, and a turn on a model
 // learned that way runs Claude Code on its real id.
 import assert from 'node:assert/strict';
-import { after, test as nodeTest } from 'node:test';
+import { after } from 'node:test';
+import { scriptTest as nodeTest } from '../fixtures/platform.ts';
 import { normalizeContext, type Message } from '@earendil-works/pi-ai';
 import { claudeModel, parseReportedModels, type ReportedModel } from '../../src/models.ts';
 import { setup, tools, user, type Env } from '../fixtures/fake-service.ts';
