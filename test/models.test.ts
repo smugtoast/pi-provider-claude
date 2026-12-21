@@ -6,7 +6,7 @@ import { apiListRates } from '../src/cost.ts';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { claudeModel, claudeModels, LEARNED_FILE, parseReportedModels, readLearnedModels, writeLearnedModels } from '../src/models.ts';
+import { claudeModel, claudeModels, LEARNED_FILE, mergeReportedModels, parseReportedModels, readLearnedModels, sameOffered, writeLearnedModels } from '../src/models.ts';
 
 // Claude Code 2.1.346 keeps adaptive thinking on for these models whatever it is told, so "off" would quietly run at
 // the model's default effort (medium). Marked unsupported, pi does not offer it and moves it to the lowest level.
@@ -150,4 +150,117 @@ test('D4, S6: a cache that is missing, not JSON or not a list, or holds bad entr
   mkdirSync(join(dir, 'sub'));
   assert.deepEqual(readLearnedModels(join(dir, 'sub')), []);
   assert.deepEqual(idsOf(claudeModels(1, readLearnedModels(dir))), STATIC);
+});
+
+// ---- the models accumulate (S9) ----
+
+const pairs = (models: { value: string; resolvedModel: string }[]) => models.map((m) => [m.value, m.resolvedModel]);
+
+test('S9: merging a report keeps the models only an older report named, and an id the new report names takes its metadata', () => {
+  const kept = learned(reported('claude-opus-5-7', 'opus', { description: 'Opus 5.7 · old', supportedEffortLevels: ['low'] }), reported('claude-haiku-5-8', 'haiku', { description: 'Haiku 5.8 · x' }));
+  const latest = learned(reported('claude-opus-5-7', 'opus', { description: 'Opus 5.7 · new' }), reported('claude-sonnet-5-8', 'sonnet', { description: 'Sonnet 5.8 · x' }));
+  const next = mergeReportedModels(kept, latest);
+  assert.deepEqual(pairs(next), [['opus', 'claude-opus-5-7'], ['sonnet', 'claude-sonnet-5-8'], ['haiku', 'claude-haiku-5-8']]);
+  assert.equal(next[0]!.description, 'Opus 5.7 · new');
+  assert.deepEqual(next[0]!.supportedEffortLevels, REPORTED_LEVELS, 'the levels are the newest report\'s too');
+  // The input lists are not changed.
+  assert.equal(kept[0]!.description, 'Opus 5.7 · old');
+  // The models offered are the static list, then the learned ones: none an older report named is lost.
+  const ids = idsOf(claudeModels(1, next));
+  assert.deepEqual(ids, [...STATIC, 'claude-opus-5-7', 'claude-sonnet-5-8', 'claude-haiku-5-8']);
+});
+
+test('S9: the `default` alias comes from the latest report only: an older `default` keeps its model offered but no longer first', () => {
+  const kept = learned(reported('claude-opus-5-7', 'default'), reported('claude-opus-5-7', 'opus'));
+  const next = mergeReportedModels(kept, learned(reported('claude-opus-5-8', 'default'), reported('claude-opus-5-8', 'opus')));
+  assert.equal(next.filter((m) => m.value === 'default').length, 1);
+  assert.deepEqual(idsOf(claudeModels(1, next)), ['claude-opus-5-8', ...STATIC, 'claude-opus-5-7']);
+  // A latest report with no `default` leaves none: the static order stays, the old default's model still offered.
+  const noDefault = mergeReportedModels(kept, learned(reported('claude-opus-5-8', 'opus')));
+  assert.ok(!noDefault.some((m) => m.value === 'default'));
+  assert.deepEqual(idsOf(claudeModels(1, noDefault)), [...STATIC, 'claude-opus-5-8', 'claude-opus-5-7']);
+  // The model of the old default is only listed once.
+  assert.equal(noDefault.filter((m) => m.resolvedModel === 'claude-opus-5-7').length, 1);
+});
+
+test('S9: merging the same report again, or an empty one, changes nothing', () => {
+  const report = learned(reported('claude-opus-5-7', 'default'), reported('claude-opus-5-7', 'opus'), reported('claude-sonnet-5-8', 'sonnet'));
+  assert.deepEqual(mergeReportedModels(report, report), report);
+  assert.deepEqual(mergeReportedModels(report, []), report);
+  assert.deepEqual(mergeReportedModels([], report), report);
+});
+
+test('S9: past the cap the oldest models, those the latest report does not name, are dropped first', () => {
+  const many = (prefix: string, n: number) => learned(...Array.from({ length: n }, (_, i) => reported(`claude-opus-${prefix}-${i}`, `a${i}`)));
+  const kept = many('1', 50);
+  const latest = many('2', 3);
+  const next = mergeReportedModels(kept, latest);
+  assert.equal(next.length, 50);
+  assert.deepEqual(next.slice(0, 3).map((m) => m.resolvedModel), latest.map((m) => m.resolvedModel));
+  assert.equal(next[3]!.resolvedModel, 'claude-opus-1-0', 'the newest of the older ones stays');
+  assert.equal(next.at(-1)!.resolvedModel, 'claude-opus-1-46', 'the oldest ones go');
+  // The metadata-only rule holds: a merged list is what the parser keeps, nothing more.
+  assert.deepEqual(parseReportedModels(next), next);
+});
+
+test('S9: an offered list is the same when only what pi does not use differs, and different when an id, a name, a level or the order differs', () => {
+  const base = learned(reported('claude-opus-5-7', 'default'));
+  assert.equal(sameOffered(base, learned(reported('claude-opus-5-7', 'default'))), true);
+  assert.equal(sameOffered(base, learned(reported('claude-opus-5-7', 'default', { description: 'Opus 5.7 · other words' }))), true, 'the end of the description is not offered');
+  assert.equal(sameOffered(learned(reported('claude-opus-5-7', 'opus')), learned(reported('claude-opus-5-7', 'preview'))), true, 'an alias other than `default` is not offered');
+  assert.equal(sameOffered([], learned(reported('claude-opus-5-6'))), true, 'a model the static list has adds nothing');
+  assert.equal(sameOffered(base, []), false);
+  assert.equal(sameOffered(base, learned(reported('claude-opus-5-8', 'default'))), false, 'another id');
+  assert.equal(sameOffered(base, learned(reported('claude-opus-5-7', 'default', { description: 'Opus 5.7.1 · x' }))), false, 'another name');
+  assert.equal(sameOffered(base, learned(reported('claude-opus-5-7', 'default', { supportedEffortLevels: ['low'] }))), false, 'other levels');
+  assert.equal(sameOffered(base, learned(reported('claude-opus-5-7', 'default', { supportsThinkingOff: true }))), false, 'thinking can be turned off');
+  assert.equal(sameOffered(base, learned(reported('claude-opus-5-7', 'opus'))), false, 'no `default` model, so another first');
+});
+
+test('R3-001: a learned model with no usable effort level that cannot think off declares no reasoning, so pi offers only "off" and Claude Code is given no effort', () => {
+  for (const extra of [{ supportedEffortLevels: [] }, { supportedEffortLevels: undefined }, { supportsEffort: false, supportedEffortLevels: [] }, { supportedEffortLevels: ['bogus'] }]) {
+    const model = claudeModels(1, learned(reported('claude-opus-5-7', 'opus', { supportsThinkingOff: false, ...extra }))).find((m) => m.id === 'claude-opus-5-7')!;
+    assert.equal(model.reasoning, false, JSON.stringify(extra));
+    assert.deepEqual(getSupportedThinkingLevels(model), ['off'], JSON.stringify(extra));
+    assert.equal(clampThinkingLevel(model, 'high'), 'off');
+  }
+  // A report with no such field at all.
+  const bare = parseReportedModels([{ value: 'opus', resolvedModel: 'claude-opus-5-7' }]);
+  assert.equal(claudeModels(1, bare).find((m) => m.id === 'claude-opus-5-7')!.reasoning, false);
+});
+
+test('R3-001: a model that can think off, or has a level, keeps reasoning, and the static models are untouched', () => {
+  const find = (extra: Record<string, unknown>) => claudeModels(1, learned(reported('claude-opus-5-7', 'opus', extra))).find((m) => m.id === 'claude-opus-5-7')!;
+  const off = find({ supportedEffortLevels: [], supportsThinkingOff: true });
+  assert.deepEqual([off.reasoning, getSupportedThinkingLevels(off)], [true, ['off']]);
+  const one = find({ supportedEffortLevels: ['medium'], supportsThinkingOff: false });
+  assert.deepEqual([one.reasoning, getSupportedThinkingLevels(one)], [true, ['medium']]);
+  assert.ok(claudeModels(1, learned(reported('claude-opus-5-7', 'opus', { supportedEffortLevels: [] }))).filter((m) => m.id !== 'claude-opus-5-7').every((m) => m.reasoning));
+});
+
+test('R2-002: without a `default` in the report the static order stays, whatever the report\'s order', () => {
+  const ids = idsOf(claudeModels(1, learned(reported('claude-sonnet-5-5', 'sonnet'), reported('claude-opus-5-7', 'opus'))));
+  assert.deepEqual(ids, [...STATIC, 'claude-opus-5-7']);
+  // A `default` that is not a model id (an alias) or is not offered moves nothing.
+  assert.deepEqual(idsOf(claudeModels(1, learned(reported('opus', 'default')))), STATIC);
+});
+
+// ---- the verifier's regression tests (T2 review) ----
+
+test('a parsed entry keeps only the metadata keys, even when the input carries the account', () => {
+  const [entry] = parseReportedModels([reported('claude-opus-5-7', 'opus', { email: 'someone@example.invalid', orgUuid: '00000000-0000-4000-8000-000000000002', account: { email: 'someone@example.invalid' }, displayName: 'Opus' })]);
+  assert.deepEqual(Object.keys(entry!).sort(), ['description', 'resolvedModel', 'supportedEffortLevels', 'supportsThinkingOff', 'value']);
+  assert.ok(!JSON.stringify(mergeReportedModels([], [entry!])).includes('example.invalid'));
+});
+
+test('a failed write leaves no temporary file in the data folder, and the kept file as it was', () => {
+  const dir = folder();
+  writeLearnedModels(dir, learned(reported('claude-opus-5-7')));
+  const before = readFileSync(join(dir, LEARNED_FILE), 'utf8');
+  // The rename onto a directory fails after the temporary file was written.
+  const other = folder();
+  mkdirSync(join(other, LEARNED_FILE));
+  assert.throws(() => writeLearnedModels(other, learned(reported('claude-opus-5-8'))));
+  assert.deepEqual(readdirSync(other), [LEARNED_FILE], 'the temporary file is removed');
+  assert.equal(readFileSync(join(dir, LEARNED_FILE), 'utf8'), before);
 });

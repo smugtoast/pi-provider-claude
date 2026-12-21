@@ -47,7 +47,7 @@ Measured with the benchmark's method (this checkout against `origin/main` before
 
 ## Where the model list comes from
 
-pi's model list is the static one in `src/models.ts` plus what Claude Code reports. Every new process sends the `initialize` control request and reads the `models` of the response (and nothing else of it: the account stays unread); the extension keeps the real ids it lacks, with the effort levels and the thinking-off flag Claude Code gives, and registers the provider again when that changes what pi offers. `npm run conformance` checks on the pinned binary that the response still has `models` with those fields. See [Models](commands-and-settings.md#models) for what the owner sees and [data and privacy](data-and-privacy.md) for the file kept.
+pi's model list is the static one in `src/models.ts` plus what Claude Code reports. Every new process sends the `initialize` control request and reads the `models` of the response (and nothing else of it: the account stays unread); the extension keeps the real ids it lacks, with the effort levels and the thinking-off flag Claude Code gives, and keeps every model any process has reported (a later report adds to the kept ones and refreshes what it names; the `default` alias is the latest report's), and registers the provider again when that changes what pi offers. `npm run conformance` checks on the pinned binary that the response still has `models` with those fields. See [Models](commands-and-settings.md#models) for what the owner sees and [data and privacy](data-and-privacy.md) for the file kept.
 
 ## Claude Code's start-up switches
 

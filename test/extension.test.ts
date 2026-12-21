@@ -926,6 +926,63 @@ test('D3: a model the report does not name stays offered, and a changed window k
   await pi.emit('session_shutdown');
 });
 
+/** One pi on a data folder, its Claude Code reporting `models`: runs one turn so the process reports, then ends the session. */
+async function report(paths: DataPaths, models: unknown[]) {
+  install(paths, [{ models, steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('session_shutdown');
+  return pi;
+}
+
+test('S9: a report adds to the models kept: the older and the newer model are both offered, the newest default first, in this pi and in the next', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NOW);
+  const second = await report(paths, REPORT_NEXT);
+  assert.deepEqual(lastIds(second), ['claude-opus-5-7', ...PLUGIN_MODELS], 'Opus 5.6 (static, no longer `opus`) and the new Opus 5.7 are offered, 5.7 first');
+  assert.ok(lastIds(second).includes('claude-opus-5-6'));
+  const next = load(paths);
+  assert.equal(next.providers.length, 1);
+  assert.deepEqual(lastIds(next), ['claude-opus-5-7', ...PLUGIN_MODELS]);
+});
+
+test('S9: a learned model a later report stops naming stays offered, and the `default` follows the latest report', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NEXT);
+  const later = [reportOf('claude-opus-5-8', 'default', 'Opus 5.8 · x'), reportOf('claude-opus-5-8', 'opus', 'Opus 5.8 · x'), reportOf('claude-sonnet-5-6', 'sonnet', 'Sonnet 5.6 · x')];
+  const second = await report(paths, later);
+  assert.deepEqual(lastIds(second), ['claude-opus-5-8', ...PLUGIN_MODELS, 'claude-opus-5-7'], 'Opus 5.7 stays, no longer first');
+  const text = JSON.parse(readFileSync(modelsFile(paths), 'utf8')) as { models: { value: string; resolvedModel: string }[] };
+  assert.deepEqual(text.models.filter((m) => m.value === 'default').map((m) => m.resolvedModel), ['claude-opus-5-8'], 'one default in the file: the latest');
+  assert.ok(text.models.some((m) => m.resolvedModel === 'claude-opus-5-7'));
+  assert.deepEqual(lastIds(load(paths)), ['claude-opus-5-8', ...PLUGIN_MODELS, 'claude-opus-5-7']);
+});
+
+test('S9: a report that adds nothing to what is kept neither rewrites models.json nor registers the provider again', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NEXT);
+  const before = [readFileSync(modelsFile(paths), 'utf8'), statSync(modelsFile(paths)).ino];
+  await new Promise((r) => setTimeout(r, 20));
+  install(paths, [{ models: REPORT_NEXT, steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('session_shutdown');
+  assert.equal(pi.providers.length, 1, 'registered once, at load');
+  assert.deepEqual([readFileSync(modelsFile(paths), 'utf8'), statSync(modelsFile(paths)).ino], before, 'the file was not written again');
+});
+
+test('S9: a report that changes only metadata pi does not offer rewrites the file but does not register the provider again', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  await report(paths, REPORT_NEXT);
+  const before = readFileSync(modelsFile(paths), 'utf8');
+  install(paths, [{ models: REPORT_NEXT.map((m) => ({ ...m, description: m.description.replace('· x', '· other words') })), steps: [{ text: 'Hello.' }] }]);
+  const pi = load(paths);
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('session_shutdown');
+  assert.equal(pi.providers.length, 1);
+  assert.notEqual(readFileSync(modelsFile(paths), 'utf8'), before, 'the newest metadata is kept');
+});
+
 test('S6, D4: with no models in the report, nothing is written and the static list stays; a cache that is unreadable is ignored', async () => {
   const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   install(paths, [{ steps: [{ text: 'Hello.' }] }]);
