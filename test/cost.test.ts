@@ -82,3 +82,24 @@ test('a catalog that cannot be read still reports why, also for a model priced b
   assert.equal(await rates('claude-opus-5-6', (reason) => why.push(reason)), undefined);
   assert.deepEqual(why, ['boom']);
 });
+
+const R = (n: number): Rates => ({ input: n, output: n, cacheRead: n, cacheWrite: n });
+
+test('the family fallback orders two-digit minors, keeps dated ids apart, and reads again after a failed read', async () => {
+  const rates = catalogReader(async () => new Map([['claude-opus-5-5', R(5)], ['claude-opus-5-6-20261201', R(9)], ['claude-opus-4-1', R(4)], ['claude-opus-5-10', R(10)], ['claude-sonnet-4-5-20250929', R(7)]]));
+  assert.deepEqual(await rates('claude-opus-5-6'), R(5));
+  assert.deepEqual(await rates('claude-opus-5-6-20261201'), R(9), 'an exact dated id wins');
+  assert.equal(await rates('claude-opus-5-7-20270101'), undefined, 'a dated id the catalog lacks is not priced');
+  assert.deepEqual(await rates('claude-opus-5-9'), R(5), '5-10 is newer than 5-9');
+  assert.deepEqual(await rates('claude-opus-5-11'), R(10));
+  assert.deepEqual(await rates('claude-opus-5-0'), R(4));
+  assert.equal(await rates('claude-sonnet-4-6'), undefined, 'dated catalog entries are not family models');
+  assert.equal(await rates(''), undefined);
+  let reads = 0;
+  const retried = catalogReader(async () => { reads++; if (reads === 1) throw new Error('x'); return new Map([['claude-opus-5-5', R(5)]]); });
+  const why: string[] = [];
+  assert.equal(await retried('claude-opus-5-6', (w) => why.push(w)), undefined);
+  assert.deepEqual(await retried('claude-opus-5-6', (w) => why.push(w)), R(5), 'read again after a failure');
+  assert.deepEqual(why, ['x']);
+  assert.equal(reads, 2);
+});

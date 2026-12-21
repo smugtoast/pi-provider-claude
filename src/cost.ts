@@ -27,7 +27,10 @@ const load = async (): Promise<Catalog> => {
   return new Map(all.getBuiltinModels('anthropic').map((m) => [m.id, m.cost] as const));
 };
 
-/** `claude-<family>-<major>[-<minor>]` as the family and a comparable version; ids with a date or anything else do not match. */
+/**
+ * `claude-<family>-<major>[-<minor>]` as the family and a comparable version; ids with a date or anything else do not match.
+ * The version is `major * 100 + minor`, so a minor has at most two digits: a longer last part is a date (`-20250929`), not a minor.
+ */
 const parseFamilyId = (id: string): { family: string; version: number } | undefined => {
   const m = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?$/.exec(id);
   return m ? { family: m[1]!, version: Number(m[2]) * 100 + Number(m[3] ?? 0) } : undefined;
