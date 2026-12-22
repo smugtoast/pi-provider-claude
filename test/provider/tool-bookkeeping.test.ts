@@ -2,10 +2,11 @@
 // of Claude Code gets the real result of the call it is, also after a call that Claude Code answered without asking pi (a tool pi
 // does not have) or that matched nothing pi waited for.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { jsonLines } from '../fixtures/jsonl.ts';
 import { scriptTest as nodeTest } from '../fixtures/platform.ts';
 import { normalizeContext, type AssistantMessageEvent, type Message } from '@earendil-works/pi-ai';
 import { dataPaths } from '../../src/env.ts';
@@ -25,7 +26,7 @@ function setup(script: unknown[]) {
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   const service = openClaudeService({ paths, binary: async () => FAKE });
   const logFile = join(paths.configDir, 'log.jsonl');
-  const log = (): any[] => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const log = (): any[] => jsonLines(logFile);
   return { service, log };
 }
 type Env = ReturnType<typeof setup>;
