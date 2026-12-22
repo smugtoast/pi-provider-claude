@@ -500,7 +500,7 @@ function processLines(p: TraceSummary['processes']): string[] {
 }
 
 const TRUNCATED_WHY = 'the file reached its size limit and later events were dropped.';
-const BREAK_RULE = `Cache breaks (more than ${count(BREAK_MIN_TOKENS)} tokens, and more than ${BREAK_MIN_SHARE * 100}%, of what the call before had cached were not read): `;
+const breakRule = () => `Cache breaks (more than ${count(BREAK_MIN_TOKENS)} tokens, and more than ${BREAK_MIN_SHARE * 100}%, of what the call before had cached were not read): `;
 const tally = (breaks: CacheBreak[]): Tally => ({ count: breaks.length, tokens: breaks.reduce((n, b) => n + b.tokens, 0) });
 /** The breaks by cause, each counted once: after a compaction, else expired by time, else the rest. */
 const byKind = (breaks: CacheBreak[]) => ({
@@ -543,7 +543,7 @@ export function formatTraceSummary(s: TraceSummary, file: string): string {
     `New processes: ${s.newProcesses.length}`,
     ...s.newProcesses.slice(0, LISTED).map((p) => `  ${p.t}  ${p.process}  ${p.reasons.join('; ')}`),
     ...more(s.newProcesses),
-    BREAK_RULE +
+    breakRule() +
       (s.breaks.length ? `${s.breaks.length}, ${count(s.tokensLost)} tokens not read${apart.length ? ` (${apart.join('; ')})` : ''}` : 'none'),
     ...s.breaks.slice(0, LISTED).map((b) => `  ${b.t}  ${count(b.tokens)} tokens not read (${count(b.written)} written)  ${b.reasons.join('; ') || 'no reason recorded'}`
       + (b.cacheMissReason ? `  (API cache miss reason: ${b.cacheMissReason})` : '')),
@@ -654,7 +654,7 @@ export function formatAllSessions(all: AllSessions, dir: string, unread: string[
     `Turns: ${all.turns}`,
     `Cache: ${count(all.cacheRead)} tokens read, ${count(all.cacheWrite)} written${cached ? ` (read share ${(all.cacheRead / cached * 100).toFixed(1)}%)` : ''}`,
     ...oneShotLines(all.oneShot),
-    BREAK_RULE + (breaks ? `${breaks}, ${count(compacted.tokens + expired.tokens + other.tokens)} tokens not read ` +
+    breakRule() + (breaks ? `${breaks}, ${count(compacted.tokens + expired.tokens + other.tokens)} tokens not read ` +
       `(${[...kindText('after a compaction', compacted), ...kindText('expired by time', expired), ...kindText('other', other)].join('; ')})` : 'none'),
     ...(errors ? [`Failed turns: ${errors} (${reasonCounts(all.errors)})`] : []),
     ...(Object.keys(all.ends).length ? [`Process ends: ${reasonCounts(all.ends)}`] : []),

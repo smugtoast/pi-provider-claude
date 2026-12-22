@@ -220,6 +220,61 @@ export function fingerprint(m: Message): string {
   return canonical(['s', (m as { content?: unknown })?.content]);
 }
 
+/** A value `shapeOf` cannot copy faithfully: it is never `sameShape` as anything, so its message is fingerprinted again. */
+const UNCOPIED = Symbol('uncopied');
+
+/** New arrays and plain objects around the same strings and numbers: what a message said, whatever is done to the message later. */
+function shapeOf(v: unknown, depth = 0): unknown {
+  if (typeof v !== 'object') return typeof v === 'function' ? UNCOPIED : v;
+  if (v === null) return v;
+  if (depth > PLAIN_DEPTH || 'toJSON' in v) return UNCOPIED;
+  if (Array.isArray(v)) return v.map((x) => shapeOf(x, depth + 1));
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return UNCOPIED;
+  return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, shapeOf(x, depth + 1)]));
+}
+
+/** Whether `v` holds exactly the data `shape` was copied from. */
+function sameShape(shape: unknown, v: unknown): boolean {
+  if (typeof v !== 'object' || v === null) return shape === v;
+  if (typeof shape !== 'object' || shape === null || 'toJSON' in v) return false;
+  if (Array.isArray(shape)) {
+    if (!Array.isArray(v) || v.length !== shape.length) return false;
+    for (let i = 0; i < shape.length; i++) if (!sameShape(shape[i], v[i])) return false;
+    return true;
+  }
+  const proto = Object.getPrototypeOf(v);
+  if (proto !== Object.prototype && proto !== null) return false;
+  let count = 0;
+  for (const k in v) {
+    if (!Object.hasOwn(shape, k) || !sameShape((shape as Record<string, unknown>)[k], (v as Record<string, unknown>)[k])) return false;
+    count++;
+  }
+  for (const _ in shape) count--;
+  if (count !== 0) return false;
+  return true;
+}
+
+/**
+ * `messages.map(fingerprint)` for a conversation that grows: pi sends all of it again with every request (as new objects), so a
+ * message that holds what the one at its place held last time keeps that fingerprint instead of being written out again.
+ */
+export class Fingerprints {
+  private last: Array<{ shape: unknown[]; print: string }> = [];
+
+  of(messages: Message[]): string[] {
+    this.last = messages.map((m, i) => {
+      // What `fingerprint` reads of a message, and nothing else.
+      const { role, content, toolCallId, isError, stopReason } = (m ?? {}) as unknown as Record<string, unknown>;
+      const read = [role, content, toolCallId, isError, stopReason];
+      const before = this.last[i];
+      // The fingerprint first: data it cannot write (a cycle) fails there, with the error it always gave.
+      return before && sameShape(before.shape, read) ? before : { print: fingerprint(m), shape: shapeOf(read) as unknown[] };
+    });
+    return this.last.map((x) => x.print);
+  }
+}
+
 /** What a system message says to the model (its text and sections); its tool changes reach Claude Code on their own. */
 export const systemKey = (m: Message): string =>
   canonical(['s', (m as { content?: unknown }).content ?? '', (m as { sections?: unknown }).sections ?? {}]);
