@@ -10,11 +10,12 @@ import type { ExtensionAPI, ExtensionContext, SessionCompactEvent } from '@earen
 import { Type } from 'typebox';
 import { NOT_SIGNED_IN, signInState } from './account.ts';
 import { assertNotBlocked, declinedMessage, guardExtraUsage, type ExtraUsageHooks } from './billing.ts';
+import { readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { DownloadDeclined, ensureBinary as nodeEnsureBinary, installedBinary, newerVersion, PinReplaced, PINNED, previousBinary, type BinaryNote } from './binary.ts';
 import { COMMANDS, runCommand, type CommandName, type Owner } from './command.ts';
-import { CLAUDE_CODE_VERSION, dataPaths, PROVIDER_ID, type DataPaths } from './env.ts';
+import { agentDir, CLAUDE_CODE_VERSION, dataPaths, PROVIDER_ID, type DataPaths } from './env.ts';
 import { gentleConfigHome, syncOverlay } from './gentle-shell.ts';
 import { registerIdleCompaction } from './idle-compaction.ts';
 import { priceAtListRates } from './cost.ts';
@@ -97,6 +98,17 @@ export function ownerOf(ctx: ExtensionContext): Owner {
     async confirm(question) { return ctx.hasUI ? ctx.ui.confirm('Claude Code download', question.replace(/\s*\(y\/n\)$/, '')) : false; },
     ...(ctx.hasUI ? { async choose(title: string, options: string[]) { return (await ctx.ui.select(title, options)) ?? null; } } : {}),
   };
+}
+
+/** Whether the session has no model: none, or pi's placeholder of provider `unknown`. */
+const hasNoModel = (ctx: ExtensionContext) => !ctx.model || ctx.model.provider === 'unknown';
+
+/**
+ * Whether the owner's `models.json` names this provider (the text is only searched). pi validates a config registration
+ * against such an entry and reports a failure as an error that stops it, where a Provider object only gets a warning.
+ */
+function inModelsJson(): boolean {
+  try { return readFileSync(join(agentDir(), 'models.json'), 'utf8').includes(`"${PROVIDER_ID}"`); } catch { return false; }
 }
 
 /** What pi says triggered a compaction; no other word goes into the trace. */
@@ -336,6 +348,11 @@ export function createExtension(options: ExtensionOptions = {}) {
     // The models Claude Code has reported to any pi of this data folder: read now, so the models are
     // offered before a process starts. A missing or unreadable file is no models.
     let learned: ReportedModel[] = readLearnedModels(paths.data);
+    // Two calls, only here: pi picks the session's model before its availability check of a new Provider object ends (pi
+    // issue #8810), but marks a config with a literal key configured at once, and keeps the mark when the object replaces
+    // the config. So the config (a fake key, a URL that never resolves) is never used. A pi that drops the mark behaves as
+    // with the second call alone.
+    if (!inModelsJson()) pi.registerProvider(PROVIDER_ID, { apiKey: 'pi-provider-claude-holds-no-key', baseUrl: 'https://claude-code.invalid' });
     pi.registerProvider(providerFor(window));
     // A changed window registers the provider again, which pi applies at once (the warm processes are unaffected).
     const declareWindow = (next: ContextWindow) => {
@@ -444,7 +461,7 @@ export function createExtension(options: ExtensionOptions = {}) {
         description: COMMANDS[name].text,
         handler: async (args, ctx) => {
           latest = ctx;
-          await runCommand(name, args, ownerOf(ctx), paths, { ...where, usage: async () => usageSnapshot(planUsage, Date.now()), allowSession: (session) => { allowed.add(session); declined.delete(session); blocked.delete(session); }, extraUsageChanged: (changed) => { declined.clear(); if (changed) blocked.clear(); }, webToolsChanged: (on) => { showWebTools(on); syncGentleShell(on); }, contextWindowChanged: declareWindow }, ctx.sessionManager.getSessionId());
+          await runCommand(name, args, ownerOf(ctx), paths, { ...where, noModel: () => hasNoModel(ctx), usage: async () => usageSnapshot(planUsage, Date.now()), allowSession: (session) => { allowed.add(session); declined.delete(session); blocked.delete(session); }, extraUsageChanged: (changed) => { declined.clear(); if (changed) blocked.clear(); }, webToolsChanged: (on) => { showWebTools(on); syncGentleShell(on); }, contextWindowChanged: declareWindow }, ctx.sessionManager.getSessionId());
           // A login, logout or setting may have ended or begun what the footer says.
           refreshStatus(ctx);
           void checkBinary(ctx);

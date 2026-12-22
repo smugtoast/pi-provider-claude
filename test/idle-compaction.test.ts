@@ -21,6 +21,8 @@ import { until } from './fixtures/until.ts';
 // These tests may run inside a Gentle Shell subagent, which marks its process with this variable: the extension would
 // then never compact, whatever the test sets up. The test that needs it sets it itself.
 delete process.env.GENTLE_PI_AGENTS_CHILD;
+// The extension reads pi's models.json: never the machine's own.
+process.env.PI_CODING_AGENT_DIR = scratch('ppc-idle-agent-');
 const test = (name: string, fn: () => void | Promise<void>) => nodeTest(name, { timeout: 60_000 }, fn);
 const FAKE = join(import.meta.dirname, 'fixtures', 'fake-claude.mjs');
 const DELAY = 40;
@@ -98,7 +100,7 @@ function setup(script: unknown[], options: { idle?: IdleCompaction; trace?: bool
     },
   };
   const pi: any = {
-    registerProvider: (p: Provider) => providers.push(p),
+    registerProvider: (p: Provider | string) => { if (typeof p !== 'string') providers.push(p); },
     registerCommand: () => {},
     registerTool: () => {},
     getActiveTools: () => [],

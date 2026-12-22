@@ -17,6 +17,8 @@ import { until } from './fixtures/until.ts';
 import { isAlive } from '../src/process-tree.ts';
 
 const test = (name: string, fn: () => void | Promise<void>) => nodeTest(name, { timeout: 15_000 }, fn);
+// The extension reads pi's models.json: never the machine's own.
+process.env.PI_CODING_AGENT_DIR = scratch('ppc-ext-agent-');
 const FAKE = join(import.meta.dirname, 'fixtures', 'fake-claude.mjs');
 const FAKE_RUN = join(import.meta.dirname, 'fixtures', 'fake-claude-run.mjs');
 // Opus 5.6 first: pi (and Gentle Shell's subagents without a route) takes the first model when none is set.
@@ -62,7 +64,7 @@ function load(paths: DataPaths, ui: { confirm?: boolean[]; inputs?: (string | un
   };
   const pi: any = {
     events,
-    registerProvider: (p: Provider) => providers.push(p),
+    registerProvider: (p: Provider | string) => { if (typeof p !== 'string') providers.push(p); },
     registerCommand: (name: string, options: unknown) => commands.set(name, options),
     registerTool: (tool: any) => { tools.set(tool.name, tool); active.push(tool.name); },
     getActiveTools: () => [...active],
@@ -1923,3 +1925,28 @@ test('a pi start asks the binary for its version once, however many places ask a
   assert.equal(runs(), 2, 'a changed file is checked again, once');
   await pi.emit('session_shutdown');
 });
+
+/** The pinned binary's place holding a stand-in whose sign-in succeeds, as Claude Code says it. */
+function installLogin(paths: DataPaths) {
+  mkdirSync(join(paths.binDir, CLAUDE_CODE_VERSION), { recursive: true });
+  writeFileSync(binaryPath(paths), `#!/bin/sh\nif [ "$1" = --version ]; then echo "${CLAUDE_CODE_VERSION} (Claude Code)"; exit 0; fi\necho "Login successful."\n`, { mode: 0o700 });
+}
+const HINT = 'No model is selected in this session. Run /model and choose a claude-subscription model.';
+const KEPT = 'You are signed in to your Claude subscription; the sign-in is kept. To sign in with another account, run /claude-logout first.';
+
+for (const [name, model] of [['pi\'s placeholder', { provider: 'unknown', id: 'unknown' }], ['no model', undefined], ['a selected model', { provider: 'other', id: 'm' }]] as const) {
+  test(`/claude-login with ${name}: the hint to run /model shows only without a model, after a sign-in and a kept one`, async () => {
+    const hint = model?.provider === 'other' ? [] : [HINT];
+    const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+    installLogin(paths);
+    const pi = load(paths, { confirm: [false] });
+    pi.ctx.model = model;
+    await pi.commands.get('claude-login').handler('', pi.ctx);
+    assert.deepEqual(pi.shown.notify.map(([text]) => text), ['Login successful.', ...hint]);
+    mkdirSync(paths.configDir, { recursive: true });
+    writeFileSync(join(paths.configDir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'fake' } }));
+    pi.shown.notify.length = 0;
+    await pi.commands.get('claude-login').handler('', pi.ctx);
+    assert.deepEqual(pi.shown.notify.map(([text]) => text), [KEPT, ...hint]);
+  });
+}

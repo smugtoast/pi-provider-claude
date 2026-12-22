@@ -10,6 +10,12 @@ Start with `/claude-status`: it says whether Claude Code is downloaded, whether 
 - Cache reads dropped or turns feel slow: turn on Trace and run `/claude-trace`: see [Diagnostic trace](diagnostics.md#diagnostic-trace).
 - Not covered here: [open an issue](https://github.com/smugtoast/pi-provider-claude/issues/new/choose) and never paste credentials, the sign-in file or full conversations.
 
+## "No models available" or "No API key found for the selected model"
+
+When `/claude-status` says you are signed in, the sign-in is fine: the session has no model selected. Run `/model` and choose a `claude-subscription` model. `/login` does not apply to this provider: choosing it there only says it is configured outside pi.
+
+pi can start a session without a model when it picks one before it has checked which providers are configured ([pi issue #8810](https://github.com/earendil-works/pi/issues/8810)). The extension has pi count its provider as configured as soon as it loads. It does not when your `models.json` has a `claude-subscription` entry, so pi can then still start without a model.
+
 ## "pi-provider-claude needs a newer pi and was not loaded"
 
 ```
