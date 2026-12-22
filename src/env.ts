@@ -43,8 +43,12 @@ const expandHome = (path: string, platform: string = process.platform) =>
  */
 export function dataDir(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string {
   if (env.PI_PROVIDER_CLAUDE_DATA) return expandHome(env.PI_PROVIDER_CLAUDE_DATA, platform);
-  const agent = env.PI_CODING_AGENT_DIR ? expandHome(env.PI_CODING_AGENT_DIR, platform) : join(homedir(), '.pi', 'agent');
-  return join(agent, 'pi-provider-claude');
+  return join(agentDir(env, platform), 'pi-provider-claude');
+}
+
+/** pi's agent folder, as pi's own `getAgentDir()` resolves it. */
+export function agentDir(env: NodeJS.ProcessEnv = process.env, platform: string = process.platform): string {
+  return env.PI_CODING_AGENT_DIR ? expandHome(env.PI_CODING_AGENT_DIR, platform) : join(homedir(), '.pi', 'agent');
 }
 
 /** The paths under `data` (default: `dataDir()`). */

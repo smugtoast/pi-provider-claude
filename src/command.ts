@@ -33,6 +33,8 @@ export interface Owner {
 export interface CommandDeps {
   ensureBinary?: typeof nodeEnsureBinary;
   spawn?: typeof nodeSpawn;
+  /** Whether the pi session has no model: `/claude-login` then says to choose one (default: it has one). */
+  noModel?: () => boolean;
   /** Accepts Extra Usage for one pi session (from `/claude-settings`), in memory only. */
   allowSession?: (session: string) => void;
   /**
@@ -239,6 +241,9 @@ async function login(paths: DataPaths, out: ReturnType<typeof speaker>, deps: Co
   }
   return code ?? 1;
 }
+
+/** Added by `/claude-login` when the owner is signed in and the session has no model (pi does not pick one again). */
+export const NO_MODEL_HINT = 'No model is selected in this session. Run /model and choose a claude-subscription model.';
 
 /** Asked by `/claude-login` when the owner is already signed in. */
 export const SIGN_IN_AGAIN = 'You are already signed in to your Claude subscription. Sign in again? (y/n)';
@@ -466,7 +471,10 @@ export async function runCommand(name: CommandName, argText: string, owner: Owne
   const out = speaker(owner);
   const args = argText.trim().split(/\s+/).filter(Boolean);
   let exit: number;
-  if (name === 'claude-login' && args.length === 0) exit = await login(paths, out, deps);
+  if (name === 'claude-login' && args.length === 0) {
+    exit = await login(paths, out, deps);
+    if (exit === 0 && deps.noModel?.()) out.say(NO_MODEL_HINT);
+  }
   else if (name === 'claude-logout' && args.length === 0) exit = await logout(paths, out, deps);
   else if (name === 'claude-status' && args.length === 0) {
     const platform = deps.platform ?? process.platform;

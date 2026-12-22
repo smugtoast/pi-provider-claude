@@ -27,6 +27,9 @@ function fakePi(without: string[] = []) {
   return { pi, registered };
 }
 
+// The extension reads pi's models.json: never the machine's own.
+process.env.PI_CODING_AGENT_DIR = scratch('ppc-check-agent-');
+
 // Not a Gentle Shell subagent: idle compaction is off in one.
 delete process.env.GENTLE_PI_AGENTS_CHILD;
 
@@ -104,7 +107,7 @@ test('a pi with every API loads as before: synchronously, the provider, the two 
   const { pi, registered } = fakePi();
   const result = createExtension({ paths: dataPaths(scratch('ppc-check-')), gentleConfigHome: null })(pi as never);
   assert.equal(result, undefined);
-  assert.equal(registered.filter((r) => r.startsWith('registerProvider(')).length, 1);
+  assert.equal(registered.filter((r) => r.startsWith('registerProvider(')).length, 2);
   assert.ok(registered.includes('registerTool(claude_web_search)') && registered.includes('registerTool(claude_web_fetch)'));
   assert.ok(registered.includes('registerCommand(claude-login)'));
 });
@@ -123,6 +126,7 @@ test('a complete pi gets exactly the registrations the extension made before the
   });
   assert.equal(createExtension({ paths: dataPaths(scratch('ppc-check-')), gentleConfigHome: null })(pi as never), undefined);
   assert.deepEqual(calls, [
+    'registerProvider(claude-subscription)',
     'registerProvider(Claude (subscription, through Claude Code))',
     'registerTool(claude_web_search)',
     'registerTool(claude_web_fetch)',
