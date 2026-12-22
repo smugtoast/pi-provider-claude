@@ -70,7 +70,7 @@ import {
   type BillingEnd, type Drift, type Failure, type Phases, type Stage, type ToolUseAccounting,
 } from './observe.ts';
 import { slimSchema, withoutToolList } from './lighten.ts';
-import { TOOL_PREFIX, fingerprint, liveInput, sessionFile, systemKey, systemReminder, toAnthropic, toAnthropicWithIds, toolId, type Message } from './history.ts';
+import { TOOL_PREFIX, Fingerprints, fingerprint, liveInput, sessionFile, systemKey, systemReminder, toAnthropic, toAnthropicWithIds, toolId, type Message } from './history.ts';
 
 export { ASK_QUESTION, EXTRA_USAGE_WARNING, type ExtraUsageHooks } from '../billing.ts';
 
@@ -298,6 +298,17 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
   // Per pi session: the context of the last answer served with tools (its messages, that answer included, and the options of
   // its turn), for `continueConversation`. Oldest forgotten first past `MAX_RECORDED`.
   const lastTurns = new Map<string, { model: Model<string>; messages: Message[]; opts: SimpleStreamOptions; end: ConversationEnd }>();
+  // Per pi session, what its conversation's messages were fingerprinted as, so a turn writes out only the new ones. A few
+  // sessions (as many as warm processes): the oldest is forgotten first, and its next turn writes all of them out again.
+  const prints = new Map<string, Fingerprints>();
+  function fingerprints(session: string | undefined, conversation: Message[]): string[] {
+    if (session === undefined) return conversation.map(fingerprint);
+    const known = prints.get(session) ?? new Fingerprints();
+    prints.delete(session);
+    prints.set(session, known);
+    for (const old of prints.keys()) { if (prints.size <= maxProcesses) break; prints.delete(old); }
+    return known.of(conversation);
+  }
   const trace = options.trace ?? openTrace(paths, settings);
   const noTrace: TraceFn = () => {};
   // The turns of each session whose cache is mostly written (see observe.ts), and the plan usage each session was last told.
@@ -494,7 +505,8 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
       const configKey = createHash('sha256').update(JSON.stringify([config.effort, maxTokens, current.claudeCodeContext])).digest('hex');
       const systemMessages = context.messages.filter((m) => m.role === 'system') as unknown as Message[];
       const system: SystemState = { messages: systemMessages, keys: systemMessages.map(systemKey) };
-      const fps = conversation.map(fingerprint);
+      // Not for a call with no tools (a reviewer, a compaction), which is a conversation of its own under the same session.
+      const fps = fingerprints(tools.length ? opts.sessionId : undefined, conversation);
       if (trace.enabled(current.trace)) {
         tr = trace.at(opts.sessionId, true);
         phases = {};
@@ -1243,6 +1255,7 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     async close() {
       closed = true;
       lastTurns.clear();
+      prints.clear();
       if (reap) clearInterval(reap);
       await Promise.all([...pool].map((p) => { p.endCause ??= 'service-closed'; noteMemory(p); return p.stop(); }));
       pool.clear();
