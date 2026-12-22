@@ -355,20 +355,22 @@ test('claude_web_search answers the results as a list, with the results in detai
 });
 
 test('each web tool runs on the model and effort of its own setting, read at the call, and is priced at that model', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'search-results');
-  const pi = load(paths);
-  const flags = () => { const { argv } = fake.record(); return ['--model', '--effort'].map((f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : undefined)); };
-  await pi.callTool('claude_web_search', { query: 'q' });
-  assert.deepEqual(flags(), ['claude-haiku-5-5', undefined], 'the default sends no effort');
-  writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true, webSearch: { model: 'claude-sonnet-5-6', effort: 'high' }, webFetch: { model: 'claude-opus-5-6', effort: 'low' } });
-  const out = await pi.callTool('claude_web_search', { query: 'q' });
-  assert.deepEqual(flags(), ['claude-sonnet-5-6', 'high']);
-  assert.ok(Math.abs(out.usage.cost.input - 100 * PRICES['claude-sonnet-5-6']!.input / 1e6) < 1e-12);
-  const fetched = installWeb(paths, 'fetched');
-  await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' });
-  const { argv } = fetched.record();
-  assert.deepEqual([argv[argv.indexOf('--model') + 1], argv[argv.indexOf('--effort') + 1]], ['claude-opus-5-6', 'low']);
+  const chosen = { webSearch: { model: 'claude-sonnet-5-6', effort: 'high' }, webFetch: { model: 'claude-opus-5-6', effort: 'low' } } as const;
+  for (const [tool, args, mode, own] of [
+    ['claude_web_search', { query: 'q' }, 'search-results', chosen.webSearch],
+    ['claude_web_fetch', { url: 'https://example.com/a' }, 'fetched', chosen.webFetch],
+  ] as const) {
+    const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+    const fake = installWeb(paths, mode);
+    const pi = load(paths);
+    const flags = () => { const { argv } = fake.record(); return ['--model', '--effort'].map((f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : undefined)); };
+    await pi.callTool(tool, args);
+    assert.deepEqual(flags(), ['claude-haiku-5-5', undefined], `${tool}: the default sends no effort`);
+    writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true, ...chosen });
+    const out = await pi.callTool(tool, args);
+    assert.deepEqual(flags(), [own.model, own.effort], tool);
+    assert.ok(Math.abs(out.usage.cost.input - 100 * PRICES[own.model]!.input / 1e6) < 1e-12, `${tool}: priced at ${own.model}`);
+  }
 });
 
 test('claude_web_fetch answers the page text from WebFetch', async () => {
