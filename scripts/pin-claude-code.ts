@@ -390,7 +390,7 @@ export function renderBody(args: { from: string; to: string; pin: Pin; changelog
           '',
           'The checks of `ci.yml` run on this pull request, the conformance run on the real new binary included. Read the changelog, and merge it by hand when you are satisfied and they pass.',
         ]
-      : ['The checks of `ci.yml` run on this pull request, the conformance run on the real new binary included; it merges itself only when they all pass.']),
+      : ['The checks of `ci.yml` run on this pull request, the conformance run on the real new binary included; it merges itself only when the required ones all pass.']),
     '',
     `## Changelog ${from} → ${to}`,
     '',

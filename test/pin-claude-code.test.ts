@@ -212,7 +212,7 @@ const found = changelogBetween(changelog({ '2.1.348': ['Removed a flag'] }), '2.
 
 test('renderBody says a review is needed and why, and that auto-merge is off; without a review it says the pin merges itself', () => {
   const plain = renderBody({ from: '2.1.346', to: '2.1.348', pin: PIN, changelog: found });
-  assert.match(plain, /it merges itself only when they all pass/);
+  assert.match(plain, /it merges itself only when the required ones all pass/);
   assert.doesNotMatch(plain, /human review|auto-merge/);
   const terms = renderBody({ from: '2.1.346', to: '2.1.348', pin: PIN, changelog: found, review: { reason: 'terms', terms: ['stream-json', '--tools'] } });
   assert.match(terms, /\*\*Needs a human review: auto-merge is not enabled on this pull request\.\*\* The changelog changes or mentions what the provider depends on: `stream-json`, `--tools`\./);
@@ -287,7 +287,7 @@ test('the command reports no review for a quiet entry, and the body keeps saying
   const { result, body } = await pinRun(changelog({ '99.0.0': ORDINARY, '2.0.0': ['Old'] }));
   assert.deepEqual(result, { from, to: '99.0.0', changed: true });
   assert.ok(!('review' in result));
-  assert.match(body(), /it merges itself only when they all pass/);
+  assert.match(body(), /it merges itself only when the required ones all pass/);
   assert.doesNotMatch(body(), /human review/);
 });
 
