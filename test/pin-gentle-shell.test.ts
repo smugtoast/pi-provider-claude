@@ -258,7 +258,8 @@ test('skipped one', { skip: 'no dir' }, () => {});
 `);
   // Not inside this run: a test runner started with NODE_TEST_CONTEXT set reports to its parent instead of printing.
   const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
-  const out = spawnSync(process.execPath, ['--test', '--test-reporter=tap', join(dir, 'sample.test.ts')], { cwd: dir, encoding: 'utf8', env: { ...env, NODE_OPTIONS: '' } });
+  // `node` by name under Bun, which has no `--test` command line.
+  const out = spawnSync(process.versions.bun ? 'node' : process.execPath, ['--test', '--test-reporter=tap', join(dir, 'sample.test.ts')], { cwd: dir, encoding: 'utf8', env: { ...env, NODE_OPTIONS: '' } });
   assert.equal(out.status, 1);
   const tap = parseTap(out.stdout);
   assert.equal(tap.complete, true);

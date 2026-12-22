@@ -1,11 +1,12 @@
-# The typecheck and the tests on Linux (stable), macOS and Windows (experimental), x64 and arm64 each; the same tests on the
+# The typecheck and the tests on Linux (stable) and Windows (experimental), x64 and arm64 each; the same tests on the
 # oldest Node the extension supports; and the real pinned Claude Code binary of each system (`smoke`, and `conformance` on Linux).
+# macOS (experimental) is in macos.yml: GitHub often has no free Mac runner, and that must not fail this workflow.
 # The `test` job uses fakes for Claude Code and the npm registry; nothing in it signs in or downloads the real binary.
 #
 # Runner labels, from the standard GitHub-hosted runners of public repositories that GitHub documents
 # (docs.github.com/en/actions/reference/runners/github-hosted-runners, read 2026-12-16; the labels table is
 # github/docs data/reusables/actions/supported-github-runners.md and actions/runner-images README):
-#   Linux x64 ubuntu-24.04, Linux arm64 ubuntu-24.04-arm, macOS arm64 macos-26 (macos-latest), macOS x64 macos-26-intel,
+#   Linux x64 ubuntu-24.04, Linux arm64 ubuntu-24.04-arm, macOS arm64 macos-26 (macos-latest), macOS x64 macos-26-intel (macos.yml),
 #   Windows x64 windows-2025 (windows-latest), Windows arm64 windows-11-arm.
 # The check names are `<job> (<label>)`, and `main` requires the ones that exist: renaming a label renames its check.
 name: ci
@@ -28,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -136,6 +137,42 @@ jobs:
         run: npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/pi" "@earendil-works/pi-coding-agent@$PI_VERSION" # zizmor: ignore[adhoc-packages] pi-versions.json pins the exact pi version under test
       - run: PI_CLI="$RUNNER_TEMP/pi/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js" node --test test/e2e/pi.test.ts
 
+  # The extension on Bun, not a required check: pi's standalone releases are built with Bun, while pi from npm and Gentle Shell run on
+  # Node. The suite runs on the Bun below, and the extension in the newest standalone pi (the "newest" of pi-versions.json), which
+  # has its own Bun inside. Bun comes from npm without its install script; Dependabot does not see this pin, so bump it by hand.
+  bun:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup # zizmor: ignore[self-repository] actionlint 1.7.12 does not accept the $/ form yet; the checkout step is kept in every job
+      - run: npm install --no-save --ignore-scripts --no-audit --no-fund --prefix "$RUNNER_TEMP/bun" "@oven/bun-linux-x64@1.5.0" # zizmor: ignore[adhoc-packages] the exact Bun under test
+      # Bun exits 1 when a test fails and when it finds no test file.
+      - env:
+          PI_PROVIDER_CLAUDE_REQUIRE_GPG: '1'
+        run: '"$RUNNER_TEMP/bun/node_modules/@oven/bun-linux-x64/bin/bun" test --parallel --timeout 120000 test'
+      # Also after a failed suite: the two results are separate. The archive is checked against the SHA256SUMS of the same release,
+      # which catches a broken download, not a replaced release.
+      - if: ${{ !cancelled() }}
+        run: |
+          version=$(jq -r '.newest // empty' .github/pi-versions.json)
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::.github/pi-versions.json has no release version (X.Y.Z) for newest"
+            exit 1
+          fi
+          mkdir "$RUNNER_TEMP/pi-standalone"
+          cd "$RUNNER_TEMP/pi-standalone"
+          for file in pi-linux-x64.tar.gz SHA256SUMS; do
+            curl -fsSL --retry 3 -O "https://github.com/earendil-works/pi/releases/download/v$version/$file"
+          done
+          grep -E '[ *]pi-linux-x64\.tar\.gz$' SHA256SUMS | sha256sum --check --strict
+          tar -xzf pi-linux-x64.tar.gz
+          echo "standalone pi: $version" >> "$GITHUB_STEP_SUMMARY"
+      - if: ${{ !cancelled() }}
+        run: PI_BIN="$RUNNER_TEMP/pi-standalone/pi/pi" node --test test/e2e/pi.test.ts
+
   # What the extension depends on in Claude Code, on the real binary of the pin (test/conformance): the extension's own
   # checked download, a made-up sign-in and a scripted API on 127.0.0.1. No secret is used and nothing leaves the runner
   # but the download. The binary is cached per pin and platform.
@@ -166,7 +203,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:

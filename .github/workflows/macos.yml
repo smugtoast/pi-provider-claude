@@ -1,0 +1,49 @@
+# The typecheck, the tests and the smoke test (the real pinned Claude Code binary, test/platform/smoke.platform.ts) on macOS: arm64
+# on pull requests and on main, x64 on main only. One job per system runs all three, so a run asks GitHub for one Mac per system, not two.
+#
+# It is not part of ci.yml, and `main` does not require it: GitHub often has no free macOS arm64 runner, and a job no runner takes
+# is cancelled after 15 minutes or more ("The job was not acquired by Runner of type hosted"), which fails its workflow. macOS is
+# experimental (docs/install.md). Same rules as ci.yml: fakes for the tests, a made-up token for the smoke test, and nothing signs in.
+name: macos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        # arm64 everywhere; x64 (Intel) only after a merge to main, to use one Mac per pull request.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-26"]' || '["macos-26","macos-26-intel"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup # zizmor: ignore[self-repository] actionlint 1.7.12 does not accept the $/ form yet; the checkout step is kept in every job
+      - run: npm run typecheck
+      # `npm test` without its --test-concurrency=6: some tests measure time, and these runners are slow.
+      - shell: bash
+        run: node --test --test-timeout=120000 "test/**/*.test.ts" | node test/fixtures/require-tests.mjs
+      # Also after a failed test: the two results are separate. The binary is cached per pin, system and architecture, as in ci.yml.
+      - if: ${{ !cancelled() }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/claude-code-smoke/bin
+          key: claude-code-smoke-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/binary.ts', 'src/env.ts') }}
+      - if: ${{ !cancelled() }}
+        env:
+          PI_PROVIDER_CLAUDE_CONFORMANCE_CACHE: ${{ runner.temp }}/claude-code-smoke
+        shell: bash
+        run: npm run smoke | node test/fixtures/require-tests.mjs

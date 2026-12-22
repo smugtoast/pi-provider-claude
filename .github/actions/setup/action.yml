@@ -1,4 +1,4 @@
-# Node, npm and the locked dependencies, the same way in every job of ci.yml, on Linux, macOS and Windows. The repository must be
+# Node, npm and the locked dependencies, the same way in every job of ci.yml and macos.yml, on Linux, macOS and Windows. The repository must be
 # checked out first (the caller keeps its own checkout step, with persist-credentials: false). Every version is exact or a pinned
 # major; the actions it uses are pinned by SHA and Dependabot keeps them current (.github/dependabot.yml).
 name: setup
