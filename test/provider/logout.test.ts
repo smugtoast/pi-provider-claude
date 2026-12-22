@@ -53,6 +53,9 @@ test('a process that started after the logout is continued as usual', async () =
   const env = setup([{ steps: [{ text: 'One.' }, { text: 'Two.' }] }]);
   try {
     await env.logout();
+    // A process born in the millisecond of the logout counts as older than it, on purpose; this one has to be born later.
+    const loggedOut = Date.now();
+    await until(() => Date.now() > loggedOut, 'the clock to move past the logout');
     // Signed in again: the config folder and the script are back.
     mkdirSync(env.paths.configDir, { recursive: true });
     writeFileSync(join(env.paths.configDir, 'script.json'), JSON.stringify([{ steps: [{ text: 'One.' }, { text: 'Two.' }] }]));
