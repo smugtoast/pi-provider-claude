@@ -17,7 +17,7 @@ import { COMMANDS, runCommand, type CommandName, type Owner } from './command.ts
 import { CLAUDE_CODE_VERSION, dataPaths, PROVIDER_ID, type DataPaths } from './env.ts';
 import { gentleConfigHome, syncOverlay } from './gentle-shell.ts';
 import { registerIdleCompaction } from './idle-compaction.ts';
-import { priceAtListRates, type RatesLookup } from './cost.ts';
+import { priceAtListRates } from './cost.ts';
 import { claudeModels, mergeReportedModels, readLearnedModels, sameOffered, writeLearnedModels, type ReportedModel } from './models.ts';
 import { missingPiApis, piTooOldMessage, runningPiVersion } from './pi-check.ts';
 import { reasoned } from './provider/observe.ts';
@@ -52,8 +52,6 @@ export interface ExtensionOptions {
   idleCompactionDelayMs?: number;
   /** Opens the diagnostic trace (default `openTrace`), once for the whole extension; tests replace it. */
   openTrace?: typeof openTrace;
-  /** The price lookup of the API-equivalent cost (default: pi-ai's catalog, read lazily); tests replace it. */
-  rates?: RatesLookup;
   /** The pi-ai namespace the load check reads (default: the one this extension calls); tests pass one that lacks a value. */
   piAiApis?: object;
   /** The running pi's version, asked only when the check finds something missing (default: pi-coding-agent's `VERSION`); tests replace it. */
@@ -269,15 +267,6 @@ export function createExtension(options: ExtensionOptions = {}) {
         if (mine === generation) setBinary(state);
       } catch { /* the status only observes */ }
     };
-    // With the API-equivalent cost on, a turn or web call that could not be priced (the model price catalog could not be
-    // read) shows cost 0; the owner is told once per process, and the catalog is tried again on every turn.
-    let costWarned = false;
-    const costUnpriced = (reason: string) => {
-      if (costWarned) return;
-      costWarned = true;
-      extraUsage.warn?.(`pi-provider-claude: API-equivalent cost is on, but the model price catalog could not be read (${reason}); turns and web calls show cost 0 until it can, and it is tried again on every turn.`);
-    };
-
     // A turn or web call looks for the binary: what it finds is what the footer says (a missing sign-in is not the binary's).
     const foundBinary = async (note?: BinaryNote) => {
       try {
@@ -298,7 +287,7 @@ export function createExtension(options: ExtensionOptions = {}) {
     // two writers would each count the size of a file on their own and not share its cap.
     let sharedTrace: Trace | undefined;
     const trace = () => sharedTrace ??= (options.openTrace ?? openTrace)(paths, () => readClaudeSettings(paths.data));
-    const open = () => service ??= openClaudeService({ paths, binary: (note) => foundBinary(note), extraUsage, trace: trace(), onModels: (models) => learn(models), onRateLimit: (info, model) => planUsage.record(info, Date.now(), model), ...(options.rates ? { rates: options.rates } : {}), onCostUnpriced: costUnpriced });
+    const open = () => service ??= openClaudeService({ paths, binary: (note) => foundBinary(note), extraUsage, trace: trace(), onModels: (models) => learn(models), onRateLimit: (info, model) => planUsage.record(info, Date.now(), model) });
     pi.on('session_shutdown', async (_event, ctx) => {
       // The footer status ends with the session; a binary check still running publishes nothing after this.
       generation++;
@@ -406,16 +395,16 @@ export function createExtension(options: ExtensionOptions = {}) {
       // With the API-equivalent cost on (read as the call starts), the Haiku turn is priced as a conversation turn is,
       // whether the call answered or failed after its run reported its tokens.
       const apiCost = readClaudeSettings(paths.data).apiCost === true;
-      const billed = async () => reported && apiCost ? priceAtListRates(reported, WEB_MODEL, options.rates, costUnpriced) : reported;
+      const billed = () => reported && apiCost ? priceAtListRates(reported, WEB_MODEL) : reported;
       try {
         value = await call((u) => { reported = u; });
       } catch (error) {
         const failure = forModel(error, signal);
-        const usage = await billed();
+        const usage = billed();
         if (!usage || !(failure instanceof Error)) throw failure;
         return { content: [{ type: 'text' as const, text: failure.message }], details: {} as Record<string, never>, usage, isError: true as const };
       }
-      const usage = await billed();
+      const usage = billed();
       return { ...answer(value), ...(usage ? { usage } : {}) };
     };
     pi.registerTool({

@@ -105,10 +105,8 @@ export interface ServiceOptions {
   extraUsage?: ExtraUsageHooks;
   /** Given every rate-limit report Claude Code sends during a turn (the plan's usage windows; see usage.ts). */
   onRateLimit?: (info: RateLimitInfo, model?: string) => void;
-  /** The price lookup of the API-equivalent cost (default `apiListRates`, pi-ai's catalog); tests replace it. */
+  /** The price lookup of the API-equivalent cost (default `apiListRates`, the extension's own table); tests replace it. */
   rates?: RatesLookup;
-  /** Told why, each time a turn with the API-equivalent cost on could not be priced because the catalog could not be read. */
-  onCostUnpriced?: (reason: string) => void;
   /** Given the models each new Claude Code process reports in its `initialize` response, once per process (see `ClaudeLaunch.onModels`). */
   onModels?: (models: ReportedModel[]) => void;
   /**
@@ -444,7 +442,7 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     // A call with no tools (a reviewer, a compaction): the trace marks it, so it is not read as a conversation losing its cache.
     let oneShot = false;
     // What the API reported about the response that the trace records (see `cacheMissReason`); `priced`: the turn's cost was asked for
-    // (the API-equivalent cost is on) and whether the catalog had a price for the model.
+    // (the API-equivalent cost is on) and whether there was a price for the model.
     const reported: Reported = {};
     // Where the turn is, which names the cause of a failure that nothing more specific does (see `classifyFailure`).
     let stage: Stage = 'setup';
@@ -912,10 +910,10 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     const known = planSeen.get(session);
     if (known) reported.plan = known;
     // The model as the usage is priced: the subscription's (cost 0) unless the owner turned on the API-equivalent cost and
-    // the catalog has this model (see cost.ts); a turn is priced with the setting read when it started.
+    // there is a price for this model (see cost.ts); a turn is priced with the setting read when it started.
     let priced = model;
     if (current.apiCost) {
-      const rates = await (options.rates ?? apiListRates)(model.id, options.onCostUnpriced);
+      const rates = (options.rates ?? apiListRates)(model.id);
       priced = withListRates(model, rates);
       reported.priced = rates !== undefined;
     }

@@ -287,16 +287,16 @@ test('4: a window with no figure is recorded without a percent, never an invente
 });
 
 test('4: with the API-equivalent cost on, the turn-end records the turn\'s cost; with it off it records none', async () => {
-  const rates = async () => ({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
+  const rates = () => ({ input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 });
   const on = setup([{ steps: [{ text: 'a', usage: { input_tokens: 1_000_000, output_tokens: 100_000 } }] }], { settings: () => settings({ apiCost: true }), rates });
   try {
     await step(on, [user('go')]);
     assert.deepEqual([lastEnd(on).cost, lastEnd(on).priced], [4.5, true]);
   } finally { await on.service.close(); }
-  const unlisted = setup([{ steps: [{ text: 'a' }] }], { settings: () => settings({ apiCost: true }), rates: async () => undefined });
+  const unlisted = setup([{ steps: [{ text: 'a' }] }], { settings: () => settings({ apiCost: true }), rates: () => undefined });
   try {
     await step(unlisted, [user('go')]);
-    assert.deepEqual([lastEnd(unlisted).cost, lastEnd(unlisted).priced], [0, false], 'a model the catalog does not list is shown as not priced');
+    assert.deepEqual([lastEnd(unlisted).cost, lastEnd(unlisted).priced], [0, false], 'a model with no price is shown as not priced');
   } finally { await unlisted.service.close(); }
   const off = setup([{ steps: [{ text: 'a', usage: { input_tokens: 1_000_000 } }] }], { rates });
   try {
