@@ -28,7 +28,7 @@
 //
 // The only thing recorded is metadata: the trace's `idle-compaction` event (see trace.ts), never the summary text.
 import { randomUUID } from 'node:crypto';
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, SessionCompactEvent } from '@earendil-works/pi-coding-agent';
 import { PROVIDER_ID } from './env.ts';
 import { idleCompactionOffMessage, missingContextApis } from './pi-check.ts';
 import { ContinuationError, WARM_IDLE_MS, type ClaudeService, type ConversationEnd } from './provider/provider.ts';
@@ -66,6 +66,8 @@ export interface IdleCompactionDeps {
   trace: () => Trace;
   /** Milliseconds from the end of a run to the summary (default `IDLE_COMPACTION_DELAY_MS`); tests shorten it. */
   delayMs?: number;
+  /** Told of every compaction pi finished, this one or another (the extension records it in the trace). */
+  compacted?: (event: SessionCompactEvent, ctx: ExtensionContext) => void;
 }
 
 /** One idle compaction, from the moment pi was asked to compact until it ends. */
@@ -215,9 +217,14 @@ export function registerIdleCompaction(pi: ExtensionAPI, deps: IdleCompactionDep
   }
 
   pi.on('agent_end', (_event, ctx) => { schedule(ctx); });
-  for (const event of ['agent_start', 'input', 'model_select', 'session_start', 'session_shutdown', 'session_compact'] as const) {
+  for (const event of ['agent_start', 'input', 'model_select', 'session_start', 'session_shutdown'] as const) {
     pi.on(event as 'agent_start', () => { cancel(); });
   }
+  // One handler of pi's finished compactions for both of its readers: the wait ends, and the extension is told.
+  pi.on('session_compact', (event, ctx) => {
+    cancel();
+    deps.compacted?.(event, ctx);
+  });
 
   pi.on('session_before_compact', async (event, ctx) => {
     const attempt = running;

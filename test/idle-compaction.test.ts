@@ -91,6 +91,8 @@ function setup(script: unknown[], options: { idle?: IdleCompaction; trace?: bool
         if (result?.cancel) return opts.onError?.(new Error('Compaction cancelled'));
         if (!result?.compaction) { defaults.push(event); return opts.onError?.(new Error('default compaction is not run by this fake')); }
         appended.push(result.compaction);
+        // As pi does: the entry is saved, `session_compact` is raised, and only then does `onComplete` run.
+        for (const h of handlers.get('session_compact') ?? []) await h({ type: 'session_compact', compactionEntry: { type: 'compaction', ...result.compaction }, fromExtension: true, reason: 'manual', willRetry: false }, ctx);
         opts.onComplete?.({ ...result.compaction, estimatedTokensAfter: 1000 });
       })();
     },
@@ -423,4 +425,13 @@ test('the answer pi\'s history must end with: the recorded assistant message, wi
   assert.equal(endsWithAnswer([{ type: 'message', message: { role: 'assistant', timestamp: 42, responseId: 'msg_2' } }], end), false);
   assert.equal(endsWithAnswer([{ type: 'message', message: { role: 'assistant', timestamp: 42 } }], { ...end, responseId: undefined }), true);
   assert.equal(endsWithAnswer([], end), false);
+});
+
+test('an idle compaction is in the trace as pi\'s compaction and as the idle one, neither with the summary, and the summary counts the break once', async () => {
+  const w = setup(SCRIPT);
+  await w.turn('hello');
+  await until(() => w.trace().some((e) => e.event === 'idle-compaction'), 'the idle compaction');
+  assert.deepEqual(w.trace().filter((e) => e.event === 'compaction' || e.event === 'idle-compaction').map((e) => [e.event, e.tokensBefore, e.reason]),
+    [['compaction', 250_000, 'manual'], ['idle-compaction', 250_000, undefined]]);
+  assert.ok(!JSON.stringify(w.trace()).includes('SUMMARY'));
 });

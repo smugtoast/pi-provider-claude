@@ -238,8 +238,10 @@ type Pooled = ClaudeProcess & {
 /** What a process was started with that cannot change inside it, by name (`configKey` is their digest). */
 /** The latest percent used (to a tenth) of the plan's 5-hour and weekly windows that Claude Code reported; a window it gave no figure for is absent. */
 type PlanPercent = { fiveHourPercent?: number; weekPercent?: number };
+/** The cache counts of a turn of more than one response: how many, what the first read, and what the last read and wrote. */
+type Split = { responses: number; firstCacheRead: number; lastCacheRead: number; lastCacheWrite: number };
 /** What a turn learned that its end records in the trace. */
-type Reported = { cacheMissReason?: string; entry?: string; priced?: boolean; plan?: PlanPercent };
+type Reported = { cacheMissReason?: string; entry?: string; priced?: boolean; plan?: PlanPercent; split?: Split };
 type Config = { effort: boolean; maxTokens?: number; claudeCodeContext: boolean };
 
 /** The model Claude Code names on the messages it writes itself, with no request to the API. */
@@ -454,7 +456,7 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
         tr('turn-end', {
           model: model.id, ...(effortOf(model, opts.reasoning) ? { effort: effortOf(model, opts.reasoning) } : {}), ...(oneShot ? { oneShot: true } : {}),
           ...usageFields(output, proc, startedAt, reported.cacheMissReason), ...(phases ? phaseTimes(phases, performance.now()) : {}),
-          ...(reported.plan ?? {}), ...(why ?? {}), ...(toolUses ? { toolUses } : {}),
+          ...(reported.plan ?? {}), ...(why ?? {}), ...(toolUses ? { toolUses } : {}), ...(reported.split ?? {}),
           ...(reported.priced !== undefined ? { cost: Math.round((output.usage.cost?.total ?? 0) * 1e6) / 1e6, priced: reported.priced } : {}),
         });
         // A turn that answered: is the session's cache mostly being written, turn after turn?
@@ -909,11 +911,16 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     // ones counted, and `own` is the response that is streaming.
     const carried: Partial<Record<UsageField, number>> = {};
     let own = freshUsage();
+    // How many responses the turn has had, and what the first one read: the sums of a turn of several responses are more than
+    // any one of them cached, so the trace also keeps what the first and the last did (see `summarizeTrace`'s cache breaks).
+    let responses = 0, firstCacheRead = 0;
     const count = (u: unknown) => {
       applyUsage(own, u);
       for (const field of USAGE_FIELDS) {
         if (own[field] !== undefined || carried[field] !== undefined) usage[field] = (carried[field] ?? 0) + (own[field] ?? 0);
       }
+      if (responses === 1) firstCacheRead = own.cacheRead;
+      else if (responses > 1) reported.split = { responses, firstCacheRead, lastCacheRead: own.cacheRead, lastCacheWrite: own.cacheWrite };
     };
     // The calls of the response that is streaming, which pi does not run if Claude Code answered them itself.
     let calls: ToolCall[] = [];
@@ -1087,6 +1094,7 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
           if (ev.message?.id) output.responseId = String(ev.message.id);
           if (ev.message?.model && ev.message.model !== model.id) output.responseModel = String(ev.message.model);
           reported.cacheMissReason = cacheMissReason(ev.message?.diagnostics) ?? reported.cacheMissReason;
+          responses++;
           count(ev.message?.usage);
           total();
         } else if (ev.type === 'content_block_start') {

@@ -46,6 +46,24 @@ test('the summary counts turns and cache, new processes with their reasons, cach
   assert.equal(s.truncated, false);
 });
 
+// The whole text of a trace with no compaction and no per-response counts, as it has read since before both.
+test('an older trace reads as before, line for line', () => {
+  assert.equal(formatTraceSummary(summarizeTrace(TRACE), 'f'), [
+    'Claude trace of this pi session: f',
+    'Turns: 5',
+    'Cache: 210,500 tokens read, 126,000 written',
+    'Calls: 5 in 5 prompts; tool rounds per prompt: median 0, mean 0.0, most 0',
+    'Call time, median / 90th percentile: answer 5 ms / 5 ms (3 calls), new process 5 ms / 5 ms (2 calls)',
+    'New processes: 2',
+    '  2026-12-14T06:00:00.100Z  aaaaaaaa  no warm process (context notes: none-kept)',
+    '  2026-12-14T06:02:00.040Z  bbbbbbbb  config-change (maxTokens, effort); history-prefix-mismatch (first difference at message 4)',
+    'Cache breaks (more than 10,000 tokens, and more than 25%, of what the call before had cached were not read): 1, 40,500 tokens not read',
+    '  2026-12-14T06:02:09.000Z  40,500 tokens not read (45,000 written)  config-change (maxTokens, effort); history-prefix-mismatch (first difference at message 4); new-process',
+    'Process ends: idle-timeout 2, exit 1',
+    'API-equivalent cost: not priced on any of the 5 turns (the setting was off, or the trace is from before it)',
+  ].join('\n'));
+});
+
 test('a new process says whether it resumed natively or was rebuilt, and why not; anything not enumerated is left out', () => {
   const text = [
     turn('2026-12-14T06:00:00.000Z'),

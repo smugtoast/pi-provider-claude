@@ -1162,6 +1162,32 @@ test('/claude-trace is registered and summarizes the trace the provider wrote fo
   assert.match(pi.shown.notify[1]![0], /^The trace is on, but this session has no turns yet \(.*session-2\.jsonl\)/);
 });
 
+test('a compaction pi finished is a metadata-only trace event of its session: the size and pi\'s reason, never the summary; with the trace off, nothing', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  const pi = load(paths);
+  const done = { compactionEntry: { type: 'compaction', summary: 'SECRET SUMMARY', firstKeptEntryId: 'kept', tokensBefore: 250_000 }, fromExtension: false, willRetry: false };
+  await pi.emit('session_compact', { ...done, reason: 'threshold' });
+  assert.equal(existsSync(paths.traceDir), false, 'the trace is off');
+  mkdirSync(paths.data, { recursive: true });
+  writeFileSync(join(paths.data, 'settings.json'), JSON.stringify({ trace: true }));
+  await pi.emit('session_compact', { ...done, reason: 'threshold' });
+  // What pi did not give as a number or one of its words is left out.
+  await pi.emit('session_compact', { compactionEntry: { summary: 'SECRET SUMMARY', tokensBefore: 'SECRET' }, reason: 'SECRET' });
+  const file = readFileSync(join(paths.traceDir, 'session-1.jsonl'), 'utf8');
+  assert.deepEqual(file.trim().split('\n').map((l) => { const { t: _, ...event } = JSON.parse(l); return event; }),
+    [{ event: 'compaction', tokensBefore: 250_000, reason: 'threshold' }, { event: 'compaction' }]);
+  assert.ok(!file.includes('SECRET'));
+  assert.deepEqual(pi.shown.notify, []);
+});
+
+test('a compaction is not failed by a trace that cannot be opened', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  let opened = 0;
+  const pi = load(paths, {}, [], undefined, null, undefined, undefined, { openTrace: () => { opened++; throw new Error('no trace'); } });
+  await pi.emit('session_compact', { compactionEntry: { tokensBefore: 1 }, reason: 'manual' });
+  assert.equal(opened, 1, 'it tried to record');
+});
+
 // The usage source for Gentle Shell's alt+u panel.
 const USAGE_EVENT = 'gentle-pi:usage-source/v1';
 const RESET_5H = 1797392400; // seconds, as Claude Code reports them

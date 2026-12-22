@@ -4,7 +4,7 @@
 // stdio, its output is cleaned and forwarded, and its code prompt becomes a question.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { signedIn, signInExpired, signInState } from './account.ts';
 import { installSource } from './channel.ts';
@@ -12,7 +12,7 @@ import { binaryPath, DownloadDeclined, ensureBinary as nodeEnsureBinary, experim
 import { CLAUDE_CODE_VERSION, claudeEnv, type DataPaths } from './env.ts';
 import { killTree } from './process-tree.ts';
 import { markLoggedOut } from './provider/context.ts';
-import { formatTraceSummary, summarizeTrace } from './trace-summary.ts';
+import { addSession, formatAllSessions, formatTraceSummary, noSessions, summarizeTrace } from './trace-summary.ts';
 import { TRACE_ENV, traceFileName } from './trace.ts';
 import { usageText } from './status.ts';
 import { USAGE_FILE, type ProviderUsage } from './usage.ts';
@@ -61,7 +61,7 @@ export const COMMANDS = {
   'claude-logout': { args: '', text: 'Sign out and forget the Claude Code login' },
   'claude-status': { args: '', text: 'Show Claude Code\'s version, whether you are signed in, the plan usage, the settings and where this plugin was installed from' },
   'claude-settings': { args: '', text: 'Choose the settings: Claude Code context, Extra Usage, the web tools, the context window, the trace, idle compaction and the API-equivalent cost' },
-  'claude-trace': { args: '', text: 'Summarize this pi session\'s trace: turns, cache usage, new processes (why there was no warm one, and how long they took to start) and cache breaks with their reasons, call and phase times, one-shot calls, process age and memory, Extra Usage, system-prompt reminders, failed turns by cause, tool calls answered, cache plateaus, plan usage and cost (needs Trace on in /claude-settings)' },
+  'claude-trace': { args: '[all]', text: 'Summarize this pi session\'s trace: turns, cache usage, new processes (why there was no warm one, and how long they took to start) and cache breaks with their reasons, call and phase times, one-shot calls, process age and memory, Extra Usage, system-prompt reminders, failed turns by cause, tool calls answered, cache plateaus, plan usage and cost. With all: every session\'s trace together, and the sessions that lost most to cache breaks (needs Trace on in /claude-settings)' },
 } as const;
 export type CommandName = keyof typeof COMMANDS;
 
@@ -370,6 +370,44 @@ async function settingsMenu(owner: Owner, paths: DataPaths, out: ReturnType<type
   }
 }
 
+/** Whether a turn run now would be traced, to say why there is nothing to summarize. */
+const traceOn = (paths: DataPaths, deps: CommandDeps) => (deps.env ?? process.env)[TRACE_ENV] === '1' || readClaudeSettings(paths.data).trace === true;
+const TRACE_IS_OFF = (what: string, command: string) =>
+  `The trace is off, so nothing was recorded for ${what}. Turn on Trace in /claude-settings, or set PI_PROVIDER_CLAUDE_TRACE=1, and run a turn; then run ${command} again.`;
+
+/**
+ * `/claude-trace all`: every trace file of the folder, summarized one at a time (a file is at most a few MB, all of them may
+ * not be) and merged. A file that went meanwhile (the retention sweep, a logout) is skipped; one that cannot be read is said.
+ */
+async function allTracesSummary(paths: DataPaths, out: ReturnType<typeof speaker>, deps: CommandDeps): Promise<number> {
+  const dir = paths.traceDir;
+  let names: string[] = [];
+  try { names = (await readdir(dir)).filter((name) => name.endsWith('.jsonl')).sort(); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      out.say(`Could not read the trace folder ${dir}: ${(error as Error).message}`);
+      return 1;
+    }
+  }
+  const all = noSessions();
+  const unread: string[] = [];
+  for (const name of names) {
+    let text: string;
+    try { text = await readFile(join(dir, name), 'utf8'); } catch (error) {
+      const { code } = error as NodeJS.ErrnoException;
+      if (code !== 'ENOENT') unread.push(`${name} (${code ?? 'unknown error'})`);
+      continue;
+    }
+    addSession(all, name, summarizeTrace(text));
+  }
+  if (all.sessions || unread.length) {
+    out.say(formatAllSessions(all, dir, unread));
+    return all.sessions ? 0 : 1;
+  }
+  out.say(traceOn(paths, deps) ? `The trace is on, but no session has turns yet (${dir}). Run a turn, then /claude-trace all again.`
+    : TRACE_IS_OFF('any session', '/claude-trace all'));
+  return 0;
+}
+
 /** `/claude-trace`: the summary of the current pi session's trace file, or why there is none. */
 async function traceSummary(paths: DataPaths, out: ReturnType<typeof speaker>, deps: CommandDeps, session?: string): Promise<number> {
   const file = join(paths.traceDir, traceFileName(session));
@@ -384,9 +422,8 @@ async function traceSummary(paths: DataPaths, out: ReturnType<typeof speaker>, d
     out.say(formatTraceSummary(summarizeTrace(text), file));
     return 0;
   }
-  const on = (deps.env ?? process.env)[TRACE_ENV] === '1' || readClaudeSettings(paths.data).trace === true;
-  out.say(on ? `The trace is on, but this session has no turns yet (${file}). Run a turn, then /claude-trace again.`
-    : 'The trace is off, so nothing was recorded for this session. Turn on Trace in /claude-settings, or set PI_PROVIDER_CLAUDE_TRACE=1, and run a turn; then run /claude-trace again.');
+  out.say(traceOn(paths, deps) ? `The trace is on, but this session has no turns yet (${file}). Run a turn, then /claude-trace again.`
+    : TRACE_IS_OFF('this session', '/claude-trace'));
   return 0;
 }
 
@@ -417,6 +454,8 @@ export async function runCommand(name: CommandName, argText: string, owner: Owne
     exit = await settingsMenu(owner, paths, out, deps, session);
   } else if (name === 'claude-trace' && args.length === 0) {
     exit = await traceSummary(paths, out, deps, session);
+  } else if (name === 'claude-trace' && args.length === 1 && args[0] === 'all') {
+    exit = await allTracesSummary(paths, out, deps);
   } else {
     out.say(usage(name));
     exit = 2;

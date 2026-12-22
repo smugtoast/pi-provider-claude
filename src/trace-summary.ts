@@ -1,11 +1,14 @@
 // Reads a session's trace (see trace.ts) back for `/claude-trace`: turns, cache usage, new processes with their reasons,
-// cache breaks and process ends. Pure: it takes the file's text and gives text, and it only ever sees the metadata the
-// trace holds. Lines that are not events are ignored and counted.
+// cache breaks and process ends; and merges the summaries of every session for `/claude-trace all`. Pure: it takes the
+// file's text and gives text, and it only ever sees the metadata the trace holds. Lines that are not events are ignored
+// and counted.
 import { BILLING_WAIT_MS, PLATEAU_STREAK } from './provider/observe.ts';
 
 /**
  * A call is a cache break when it did not read more than `BREAK_MIN_TOKENS` tokens, and more than `BREAK_MIN_SHARE` of them, of
  * what the call before it had cached (its cache read plus what it wrote). What a call writes beyond that is the conversation growing.
+ * A turn of several responses (Claude Code went on by itself) holds their sums, which no one of them cached: what it had cached is
+ * what its last response read and wrote, and what it read of the call before is what its first one did.
  */
 export const BREAK_MIN_TOKENS = 10_000;
 export const BREAK_MIN_SHARE = 0.25;
@@ -17,9 +20,10 @@ const LISTED = 20;
 export interface NewProcess { t: string; process: string; reasons: string[] }
 /**
  * `tokens`: the tokens the call did not read of what the call before had cached; `written`: what it wrote; `expired`: the call came
- * more than an hour after the one before, so the cache was gone by time; `cacheMissReason`: what the API itself said about the miss.
+ * more than an hour after the one before, so the cache was gone by time; `compacted`: it is the first call after a compaction, so
+ * the old cache could not be read (expired too or not, it counts as this); `cacheMissReason`: what the API itself said about the miss.
  */
-export interface CacheBreak { t: string; tokens: number; written: number; expired: boolean; reasons: string[]; cacheMissReason?: string }
+export interface CacheBreak { t: string; tokens: number; written: number; expired: boolean; compacted?: true; reasons: string[]; cacheMissReason?: string }
 
 /** The number of values, their median and their 90th percentile (nearest rank). */
 export interface Stat { n: number; median: number; p90: number }
@@ -87,6 +91,10 @@ export interface TraceSummary {
   cost: { total: number; pricedTurns: number; unpricedTurns: number };
   /** The latest percent used of the 5-hour and the weekly plan window that a turn's end carried (a window no turn had a figure for is absent). */
   plan: { fiveHourPercent?: number; weekPercent?: number };
+  /** The times (epoch milliseconds) of the reports `plan` took its figures from, to tell which session's are the latest. */
+  planAt: { fiveHourPercent?: number; weekPercent?: number };
+  /** The times of the first and the last event (epoch milliseconds); absent when no event had a time. */
+  period?: { first: number; last: number };
   /** The system-prompt reminders sent to warm or resumed processes: how many, their characters in all, and the largest. */
   reminders: { count: number; chars: number; largest?: { t: string; chars: number } };
   /** How long the new processes took from spawn to ready, for those that said (`readyMs`): the median, and the slowest. */
@@ -206,7 +214,7 @@ export function summarizeTrace(text: string): TraceSummary {
     processes: { timed: 0, medianAgeMs: 0, longestAgeMs: 0, sampled: 0, medianRssKb: 0, largestRssKb: 0 }, extraUsage: {},
     toolUse: { turns: 0, emitted: 0, answered: 0, unmatched: 0, orphans: 0, byId: 0, byArgs: 0, refused: 0 }, plateaus: [], endedBy: {}, externalEnds: [],
     binary: { lockWaits: 0, tookOver: 0, timedOut: 0, longestWaitMs: 0, usesRegistered: 0, recordsSwept: 0, foldersRemoved: 0 },
-    cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, reminders: { count: 0, chars: 0 }, starts: { count: 0, medianMs: 0 }, malformed: 0, truncated: false,
+    cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, planAt: {}, reminders: { count: 0, chars: 0 }, starts: { count: 0, medianMs: 0 }, malformed: 0, truncated: false,
   };
   const startTimes: number[] = [];
   const created: { t: string; process: string; turn: Turn }[] = [];
@@ -214,6 +222,8 @@ export function summarizeTrace(text: string): TraceSummary {
   // The conversation's last answered call (what the next one is measured against), and the last conversation process that ended.
   let previous: { read: number; write: number; endMs: number; model?: string } | undefined;
   let lastEnded: EndedProcess | undefined;
+  // A compaction no answered call of the conversation has come after yet: the next one cannot read the cache from before it.
+  let compacted = false;
   // The calls of conversations: tool rounds in the prompt that is running, per finished prompt, and the times by kind.
   let rounds = 0, running = false;
   const perPrompt: number[] = [];
@@ -232,6 +242,9 @@ export function summarizeTrace(text: string): TraceSummary {
       continue;
     }
     const t = str(e.t);
+    const at = timeOf(t);
+    if (at !== undefined) summary.period = { first: Math.min(at, summary.period?.first ?? at), last: Math.max(at, summary.period?.last ?? at) };
+    const usePlan = (window: keyof TraceSummary['plan'], percent: number) => { summary.plan[window] = percent; summary.planAt[window] = at ?? 0; };
     switch (e.event) {
       case 'turn':
         summary.turns++;
@@ -281,7 +294,7 @@ export function summarizeTrace(text: string): TraceSummary {
         else if (e.priced === false || (typeof e.reason !== 'string' && e.priced === undefined)) summary.cost.unpricedTurns++;
         summary.cacheRead += read;
         summary.cacheWrite += written;
-        for (const key of ['fiveHourPercent', 'weekPercent'] as const) { const percent = counter(e[key]); if (percent !== undefined && percent >= 0) summary.plan[key] = percent; }
+        for (const key of ['fiveHourPercent', 'weekPercent'] as const) { const percent = counter(e[key]); if (percent !== undefined && percent >= 0) usePlan(key, percent); }
         // The phase times the turn recorded (whole milliseconds), and how its billing wait ended.
         for (const [key, field] of [['send', 'sendMs'], ['firstText', 'firstTextMs'], ['billing', 'billingMs'], ['settle', 'settleMs']] as const) {
           const ms = counter(e[field]);
@@ -303,18 +316,22 @@ export function summarizeTrace(text: string): TraceSummary {
         running = true;
         if (e.stopReason === 'toolUse') { calls.toolRounds++; rounds++; } else { calls.prompts++; perPrompt.push(rounds); rounds = 0; running = false; }
         if (failed) break;
+        // This is the call a compaction before it explains, break or not. Failed and one-shot calls left the loop above.
+        const afterCompaction = compacted;
+        compacted = false;
         if (ms !== undefined && ms >= 0) kinds[turn.decision === 'new-process' ? 'newProcess' : e.stopReason === 'toolUse' ? 'toolRound' : 'answer'].push(ms);
         // Measured against the call before: what it had cached (read plus written) and this call did not read.
         const endMs = timeOf(t);
         const model = typeof e.model === 'string' && MODEL.test(e.model) ? e.model : turn.model;
         if (previous) {
-          const before = previous.read + previous.write, lost = before - read;
+          const before = previous.read + previous.write, lost = before - (counter(e.firstCacheRead) ?? read);
           if (lost > BREAK_MIN_TOKENS && lost > BREAK_MIN_SHARE * before) {
             const began = timeOf(turn.t);
             const expired = began !== undefined && began - previous.endMs > CACHE_LIFETIME_MS;
             summary.breaks.push({
-              t, tokens: lost, written, expired,
+              t, tokens: lost, written, expired, ...(afterCompaction ? { compacted: true as const } : {}),
               reasons: [
+                ...(afterCompaction ? ['pi compacted the conversation'] : []),
                 ...(expired ? ['expired by time: idle for more than an hour, the cache lasts 1 hour'] : []),
                 ...(model && previous.model && model !== previous.model ? [`model changed (${previous.model} to ${model})`] : []),
                 ...turn.skips, ...(turn.why ? [turn.why] : []), ...(turn.decision ? [`${turn.decision}${missNote(turn)}`] : []),
@@ -324,7 +341,10 @@ export function summarizeTrace(text: string): TraceSummary {
             summary.tokensLost += lost;
           }
         }
-        if (endMs !== undefined) previous = { read, write: written, endMs, ...(model ? { model } : {}) };
+        // Traces from before the per-response counts have only the sums.
+        const lastRead = counter(e.lastCacheRead), lastWrite = counter(e.lastCacheWrite);
+        const cached = lastRead !== undefined && lastWrite !== undefined ? { read: lastRead, write: lastWrite } : { read, write: written };
+        if (endMs !== undefined) previous = { ...cached, endMs, ...(model ? { model } : {}) };
         break;
       }
       case 'usage':
@@ -334,8 +354,8 @@ export function summarizeTrace(text: string): TraceSummary {
             const percent = w && typeof w === 'object' ? counter((w as Record<string, unknown>).percent) : undefined;
             if (percent === undefined || percent < 0) continue;
             const window = (w as Record<string, unknown>).window;
-            if (window === 'five_hour') summary.plan.fiveHourPercent = percent;
-            else if (window === 'seven_day') summary.plan.weekPercent = percent;
+            if (window === 'five_hour') usePlan('fiveHourPercent', percent);
+            else if (window === 'seven_day') usePlan('weekPercent', percent);
           }
         }
         break;
@@ -392,7 +412,14 @@ export function summarizeTrace(text: string): TraceSummary {
       }
       case 'binary-use': summary.binary.usesRegistered++; summary.binary.recordsSwept += num(e.swept); break;
       case 'binary-clean': summary.binary.foldersRemoved += num(e.removedFolders); summary.binary.recordsSwept += num(e.sweptRecords); break;
-      case 'idle-compaction': summary.idleCompactions.push(idleCompaction(t, e)); break;
+      // pi's own report of a finished compaction, and the idle one's: an idle compaction writes both, and marks one call.
+      case 'compaction': compacted = true; break;
+      case 'idle-compaction': {
+        const record = idleCompaction(t, e);
+        summary.idleCompactions.push(record);
+        if (record.outcome === 'compacted') compacted = true;
+        break;
+      }
       case 'truncated': summary.truncated = true; break;
     }
   }
@@ -472,24 +499,52 @@ function processLines(p: TraceSummary['processes']): string[] {
   ];
 }
 
+const TRUNCATED_WHY = 'the file reached its size limit and later events were dropped.';
+const BREAK_RULE = `Cache breaks (more than ${count(BREAK_MIN_TOKENS)} tokens, and more than ${BREAK_MIN_SHARE * 100}%, of what the call before had cached were not read): `;
+const tally = (breaks: CacheBreak[]): Tally => ({ count: breaks.length, tokens: breaks.reduce((n, b) => n + b.tokens, 0) });
+/** The breaks by cause, each counted once: after a compaction, else expired by time, else the rest. */
+const byKind = (breaks: CacheBreak[]) => ({
+  compacted: tally(breaks.filter((b) => b.compacted)), expired: tally(breaks.filter((b) => b.expired && !b.compacted)),
+  other: tally(breaks.filter((b) => !b.expired && !b.compacted)),
+});
+const kindText = (label: string, t: Tally) => t.count ? [`${t.count} ${label}, ${count(t.tokens)} tokens`] : [];
+const oneShotLines = (o: TraceSummary['oneShot']) => o.calls ? [`One-shot calls (no tools): ${o.calls}, ${count(o.cacheWrite)} tokens written, ${count(o.cacheRead)} read`] : [];
+const reasonCounts = (counts: Record<string, number>) => Object.entries(counts).map(([name, n]) => `${name} ${n}`).join(', ');
+
+function extraUsageLines(extraUsage: Record<string, number>): string[] {
+  const billed = Object.entries(extraUsage);
+  return billed.length ? [`Extra Usage: ${plural(billed.reduce((n, [, m]) => n + m, 0), 'response')} billed (${reasonCounts(extraUsage)})`] : [];
+}
+
+function costLines(c: TraceSummary['cost']): string[] {
+  if (c.pricedTurns) return [`API-equivalent cost: $${Number(c.total.toFixed(4))} over ${plural(c.pricedTurns, 'turn')}${c.unpricedTurns ? ` (${c.unpricedTurns} not priced)` : ''}`];
+  return c.unpricedTurns ? [`API-equivalent cost: not priced on any of the ${plural(c.unpricedTurns, 'turn')} (the setting was off, or the trace is from before it)`] : [];
+}
+
+function planLines(p: TraceSummary['plan']): string[] {
+  const parts = [...(p.fiveHourPercent !== undefined ? [`5 hours ${p.fiveHourPercent}%`] : []), ...(p.weekPercent !== undefined ? [`week ${p.weekPercent}%`] : [])];
+  return parts.length ? [`Plan used at the last report: ${parts.join(', ')}`] : [];
+}
+
 /** The summary as text for `/claude-trace`; `file` is the trace file's path. */
 export function formatTraceSummary(s: TraceSummary, file: string): string {
   const more = (list: unknown[]) => list.length > LISTED ? [`  ... and ${list.length - LISTED} more`] : [];
-  const expired = s.breaks.filter((b) => b.expired);
-  const billed = Object.entries(s.extraUsage);
+  // The breaks nothing the extension did could have kept are counted apart.
+  const kinds = byKind(s.breaks);
+  const apart = [...kindText('after a compaction', kinds.compacted), ...kindText('expired by time', kinds.expired)];
   const lines = [
     `Claude trace of this pi session: ${file}`,
-    ...(s.truncated ? ['The trace was truncated: the file reached its size limit and later events were dropped.'] : []),
+    ...(s.truncated ? [`The trace was truncated: ${TRUNCATED_WHY}`] : []),
     `Turns: ${s.turns}`,
     `Cache: ${count(s.cacheRead)} tokens read, ${count(s.cacheWrite)} written`,
-    ...(s.oneShot.calls ? [`One-shot calls (no tools): ${s.oneShot.calls}, ${count(s.oneShot.cacheWrite)} tokens written, ${count(s.oneShot.cacheRead)} read`] : []),
+    ...oneShotLines(s.oneShot),
     ...timeLines(s.calls),
     ...phaseLines(s.phases),
     `New processes: ${s.newProcesses.length}`,
     ...s.newProcesses.slice(0, LISTED).map((p) => `  ${p.t}  ${p.process}  ${p.reasons.join('; ')}`),
     ...more(s.newProcesses),
-    `Cache breaks (more than ${count(BREAK_MIN_TOKENS)} tokens, and more than ${BREAK_MIN_SHARE * 100}%, of what the call before had cached were not read): ` +
-      (s.breaks.length ? `${s.breaks.length}, ${count(s.tokensLost)} tokens not read${expired.length ? ` (${expired.length} expired by time, ${count(expired.reduce((n, b) => n + b.tokens, 0))} tokens)` : ''}` : 'none'),
+    BREAK_RULE +
+      (s.breaks.length ? `${s.breaks.length}, ${count(s.tokensLost)} tokens not read${apart.length ? ` (${apart.join('; ')})` : ''}` : 'none'),
     ...s.breaks.slice(0, LISTED).map((b) => `  ${b.t}  ${count(b.tokens)} tokens not read (${count(b.written)} written)  ${b.reasons.join('; ') || 'no reason recorded'}`
       + (b.cacheMissReason ? `  (API cache miss reason: ${b.cacheMissReason})` : '')),
     ...more(s.breaks),
@@ -499,21 +554,116 @@ export function formatTraceSummary(s: TraceSummary, file: string): string {
     ...processLines(s.processes),
     ...(s.errorTurns.length ? [`Failed turns: ${s.errorTurns.length} (${Object.entries(s.errors).map(([reason, n]) => `${reason} ${n}`).join(', ')})`,
       ...s.errorTurns.slice(0, LISTED).map((x) => `  ${x.t}  ${x.reason}${x.detail ? ` (${x.detail})` : ''}`), ...more(s.errorTurns)] : []),
-    ...(billed.length ? [`Extra Usage: ${plural(billed.reduce((n, [, m]) => n + m, 0), 'response')} billed (${billed.map(([how, n]) => `${how} ${n}`).join(', ')})`] : []),
+    ...extraUsageLines(s.extraUsage),
     ...(s.toolUse.turns ? [toolUseLine(s.toolUse)] : []),
     ...(s.plateaus.length ? [`Cache plateaus (${PLATEAU_STREAK} or more turns in a row mostly writing the cache): ${s.plateaus.length}, longest ${Math.max(...s.plateaus.map((p) => p.streak))} turns`,
       ...s.plateaus.slice(0, LISTED).map((p) => `  ${p.t}  turn ${p.streak}  ${count(p.read)} read, ${count(p.write)} written  ${plateauWhy(p)}`), ...more(s.plateaus)] : []),
     ...(binaryLine(s.binary) ? [binaryLine(s.binary)!] : []),
     ...(s.reminders.count ? [`Reminders: ${s.reminders.count} sent, ${count(s.reminders.chars)} characters in all, the largest ${count(s.reminders.largest!.chars)} characters at ${s.reminders.largest!.t}`] : []),
     ...(s.starts.count && s.starts.slowest ? [`Process start (spawn to ready), ${s.starts.count} timed: median ${seconds(s.starts.medianMs)}, slowest ${seconds(s.starts.slowest.ms)} (${s.starts.slowest.process} at ${s.starts.slowest.t})`] : []),
-    ...(s.cost.pricedTurns ? [`API-equivalent cost: $${Number(s.cost.total.toFixed(4))} over ${s.cost.pricedTurns} turn${s.cost.pricedTurns === 1 ? '' : 's'}${s.cost.unpricedTurns ? ` (${s.cost.unpricedTurns} not priced)` : ''}`]
-      : s.cost.unpricedTurns ? [`API-equivalent cost: not priced on any of the ${s.cost.unpricedTurns} turn${s.cost.unpricedTurns === 1 ? '' : 's'} (the setting was off, or the trace is from before it)`] : []),
-    ...(s.plan.fiveHourPercent !== undefined || s.plan.weekPercent !== undefined
-      ? [`Plan used at the last report: ${[...(s.plan.fiveHourPercent !== undefined ? [`5 hours ${s.plan.fiveHourPercent}%`] : []), ...(s.plan.weekPercent !== undefined ? [`week ${s.plan.weekPercent}%`] : [])].join(', ')}`] : []),
+    ...costLines(s.cost),
+    ...planLines(s.plan),
     ...(s.idleCompactions.length ? [`Idle compactions: ${s.idleCompactions.length}`, ...s.idleCompactions.slice(0, LISTED).map((c) =>
       `  ${c.t}  ${c.outcome}${c.reason ? ` (${c.reason})` : ''}  ${count(c.tokensBefore)} tokens` +
       `${c.cacheRead !== undefined ? `  cache ${count(c.cacheRead)} read, ${count(c.cacheWrite!)} written` : ''}  ${(c.ms / 1000).toFixed(1)} s`), ...more(s.idleCompactions)] : []),
     ...(s.malformed ? [`${s.malformed} line${s.malformed === 1 ? '' : 's'} could not be read and ${s.malformed === 1 ? 'was' : 'were'} ignored.`] : []),
   ];
   return lines.join('\n');
+}
+
+/** How many sessions `/claude-trace all` names, the ones that lost the most first. */
+const WORST_SESSIONS = 10;
+
+interface Tally { count: number; tokens: number }
+
+/**
+ * Every session's summary merged, for `/claude-trace all`. Each file is summarized on its own, so a break never compares two
+ * sessions, and only counts are kept of it. The call times are left out: the median of all cannot be had from each file's.
+ */
+export interface AllSessions {
+  sessions: number;
+  period?: { first: number; last: number };
+  truncated: number;
+  turns: number;
+  cacheRead: number;
+  cacheWrite: number;
+  oneShot: TraceSummary['oneShot'];
+  breaks: { compacted: Tally; expired: Tally; other: Tally };
+  errors: Record<string, number>;
+  ends: Record<string, number>;
+  unmatched: number;
+  refused: number;
+  extraUsage: Record<string, number>;
+  cost: TraceSummary['cost'];
+  plan: TraceSummary['plan'];
+  planAt: TraceSummary['planAt'];
+  /** The sessions with breaks that neither a compaction nor time explains. */
+  worst: { name: string; turns: number; breaks: number; tokens: number }[];
+}
+
+export function noSessions(): AllSessions {
+  const none = () => ({ count: 0, tokens: 0 });
+  return {
+    sessions: 0, truncated: 0, turns: 0, cacheRead: 0, cacheWrite: 0, oneShot: { calls: 0, cacheRead: 0, cacheWrite: 0 },
+    breaks: { compacted: none(), expired: none(), other: none() }, errors: {}, ends: {}, unmatched: 0, refused: 0, extraUsage: {},
+    cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, planAt: {}, worst: [],
+  };
+}
+
+/** Adds the summary of the trace file `name` to `all`. */
+export function addSession(all: AllSessions, name: string, s: TraceSummary): void {
+  const add = (into: Record<string, number>, key: string, n: number) => { into[key] = (into[key] ?? 0) + n; };
+  all.sessions++;
+  if (s.period) all.period = { first: Math.min(s.period.first, all.period?.first ?? s.period.first), last: Math.max(s.period.last, all.period?.last ?? s.period.last) };
+  if (s.truncated) all.truncated++;
+  all.turns += s.turns;
+  all.cacheRead += s.cacheRead;
+  all.cacheWrite += s.cacheWrite;
+  for (const key of ['calls', 'cacheRead', 'cacheWrite'] as const) all.oneShot[key] += s.oneShot[key];
+  const kinds = byKind(s.breaks);
+  for (const key of ['compacted', 'expired', 'other'] as const) { all.breaks[key].count += kinds[key].count; all.breaks[key].tokens += kinds[key].tokens; }
+  if (kinds.other.count) all.worst.push({ name, turns: s.turns, breaks: kinds.other.count, tokens: kinds.other.tokens });
+  for (const [reason, n] of Object.entries(s.errors)) add(all.errors, reason, n);
+  // A cause is whatever word the file holds: only an enumerated one is shown.
+  for (const [cause, n] of Object.entries(s.ends)) add(all.ends, WORD.test(cause) ? cause : '?', n);
+  all.unmatched += s.toolUse.unmatched;
+  all.refused += s.toolUse.refused;
+  for (const [how, n] of Object.entries(s.extraUsage)) add(all.extraUsage, how, n);
+  for (const key of ['total', 'pricedTurns', 'unpricedTurns'] as const) all.cost[key] += s.cost[key];
+  for (const window of ['fiveHourPercent', 'weekPercent'] as const) {
+    const percent = s.plan[window], at = s.planAt[window] ?? 0;
+    if (percent !== undefined && (all.planAt[window] === undefined || at >= all.planAt[window])) { all.plan[window] = percent; all.planAt[window] = at; }
+  }
+}
+
+/** The text of `/claude-trace all`; `dir` is the trace folder, `unread` the files that could not be read, each with why. */
+export function formatAllSessions(all: AllSessions, dir: string, unread: string[]): string {
+  const unreadLines = unread.length ? [`${plural(unread.length, 'trace file')} could not be read and ${unread.length === 1 ? 'is' : 'are'} not counted: ` +
+    `${unread.slice(0, LISTED).join(', ')}${unread.length > LISTED ? `, and ${unread.length - LISTED} more` : ''}`] : [];
+  const title = `Claude trace of all sessions: ${dir}`;
+  if (!all.sessions) return [title, ...unreadLines].join('\n');
+  const { compacted, expired, other } = all.breaks;
+  const breaks = compacted.count + expired.count + other.count;
+  const cached = all.cacheRead + all.cacheWrite;
+  const errors = Object.values(all.errors).reduce((a, b) => a + b, 0);
+  const worst = [...all.worst].sort((a, b) => b.tokens - a.tokens || (a.name < b.name ? -1 : 1)).slice(0, WORST_SESSIONS);
+  return [
+    title,
+    `Sessions: ${all.sessions}${all.period ? `, ${new Date(all.period.first).toISOString()} to ${new Date(all.period.last).toISOString()}` : ''}`,
+    ...(all.truncated ? [`${plural(all.truncated, 'trace')} ${all.truncated === 1 ? 'was' : 'were'} truncated: ${TRUNCATED_WHY}`] : []),
+    `Turns: ${all.turns}`,
+    `Cache: ${count(all.cacheRead)} tokens read, ${count(all.cacheWrite)} written${cached ? ` (read share ${(all.cacheRead / cached * 100).toFixed(1)}%)` : ''}`,
+    ...oneShotLines(all.oneShot),
+    BREAK_RULE + (breaks ? `${breaks}, ${count(compacted.tokens + expired.tokens + other.tokens)} tokens not read ` +
+      `(${[...kindText('after a compaction', compacted), ...kindText('expired by time', expired), ...kindText('other', other)].join('; ')})` : 'none'),
+    ...(errors ? [`Failed turns: ${errors} (${reasonCounts(all.errors)})`] : []),
+    ...(Object.keys(all.ends).length ? [`Process ends: ${reasonCounts(all.ends)}`] : []),
+    ...(all.unmatched || all.refused ? [`Tool calls: ${all.unmatched} without a result, ${all.refused} refused`] : []),
+    ...extraUsageLines(all.extraUsage),
+    ...costLines(all.cost),
+    ...planLines(all.plan),
+    ...unreadLines,
+    ...(worst.length ? ['Sessions with the most tokens lost to other breaks:',
+      ...worst.map((w) => `  ${w.name}  ${plural(w.turns, 'turn')}, ${plural(w.breaks, 'break')}, ${count(w.tokens)} tokens`)] : []),
+  ].join('\n');
 }

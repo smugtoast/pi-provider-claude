@@ -132,7 +132,7 @@ Install the pi extension pi-provider-claude for me. Do not change anything until
 | `/claude-logout` | Signs out and removes the extension's login and everything it kept per conversation. |
 | `/claude-status` | Claude Code's version, whether you are signed in, plan usage, settings and data folder. |
 | `/claude-settings` | A menu of the settings below. |
-| `/claude-trace` | Summarizes this session's [diagnostic trace](docs/diagnostics.md): cache reads and why they dropped. |
+| `/claude-trace` | Summarizes this session's [diagnostic trace](docs/diagnostics.md): cache reads and why they dropped. `/claude-trace all`: every session's. |
 
 Details: [Commands and settings](docs/commands-and-settings.md).
 
