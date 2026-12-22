@@ -3,10 +3,11 @@
 // user message through the normal path, so the warm process (or a native resume) continues it and the prompt cache is read.
 // Against the scripted fake `claude`; test/conformance/idle-compaction.conformance.ts checks it on the pinned binary.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { jsonLines } from '../fixtures/jsonl.ts';
 import { scriptTest as nodeTest } from '../fixtures/platform.ts';
 import { normalizeContext, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { dataPaths, PROVIDER_ID } from '../../src/env.ts';
@@ -33,9 +34,9 @@ function setup(script: unknown[], options: { settings?: () => ClaudeSettings; ex
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   const service = openClaudeService({ paths, binary: async () => FAKE, settings: options.settings ?? (() => SETTINGS), ...(options.extraUsage ? { extraUsage: options.extraUsage } : {}) });
   const logFile = join(paths.configDir, 'log.jsonl');
-  const log = (): any[] => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const log = (): any[] => jsonLines(logFile);
   const traceFile = join(paths.data, 'trace', 's1.jsonl');
-  const trace = (): any[] => existsSync(traceFile) ? readFileSync(traceFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const trace = (): any[] => jsonLines(traceFile);
   return { paths, service, log, trace };
 }
 type Env = ReturnType<typeof setup>;

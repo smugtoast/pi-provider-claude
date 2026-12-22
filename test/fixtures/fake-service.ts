@@ -1,7 +1,7 @@
 // A Claude service on the scripted fake `claude` (test/fixtures/fake-claude.mjs), for the tests that go through `openClaudeService`
 // and look at what pi gets: the turn's result, its events, the fake's log and the trace. The data folder is a scratch directory.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { normalizeContext, type AssistantMessageEvent, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { runCommand } from '../../src/command.ts';
@@ -9,6 +9,7 @@ import { dataPaths } from '../../src/env.ts';
 import { claudeModel } from '../../src/models.ts';
 import { openClaudeService, type ExtraUsageHooks, type ServiceOptions } from '../../src/provider/provider.ts';
 import type { ClaudeSettings, ExtraUsageMode } from '../../src/settings.ts';
+import { jsonLines } from './jsonl.ts';
 import { scratch } from './scratch.ts';
 
 export const FAKE = join(import.meta.dirname, 'fake-claude.mjs');
@@ -35,9 +36,9 @@ export function setup(script: unknown[], options: { mode?: ExtraUsageMode; extra
   let signedIn = true;
   const service = openClaudeService({ paths, binary: async () => { if (!signedIn) throw new Error(NOT_SIGNED_IN); return FAKE; }, settings: () => settings(options.mode), extraUsage: options.extraUsage, onModels: options.onModels });
   const logFile = join(paths.configDir, 'log.jsonl');
-  const log = (): any[] => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const log = (): any[] => jsonLines(logFile);
   const traceFile = join(paths.data, 'trace', 's1.jsonl');
-  const trace = (): any[] => existsSync(traceFile) ? readFileSync(traceFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const trace = (): any[] => jsonLines(traceFile);
   const logout = async () => {
     signedIn = false;
     const owner = { print: async () => {}, ask: async () => null, confirm: async () => false };

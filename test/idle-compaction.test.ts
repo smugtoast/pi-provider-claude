@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { jsonLines } from './fixtures/jsonl.ts';
 import { scriptTest as nodeTest } from './fixtures/platform.ts';
 import { normalizeContext, type AssistantMessage, type Message, type Provider } from '@earendil-works/pi-ai';
 import { binaryPath } from '../src/binary.ts';
@@ -126,8 +127,8 @@ function setup(script: unknown[], options: { idle?: IdleCompaction; trace?: bool
       await emit('agent_end', { messages: [answer] });
       return answer;
     },
-    log: () => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [],
-    trace: () => existsSync(traceFile) ? readFileSync(traceFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [],
+    log: () => jsonLines(logFile),
+    trace: () => jsonLines(traceFile),
   };
   worlds.push(world);
   return world;

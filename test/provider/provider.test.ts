@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { after, mock } from 'node:test';
+import { jsonLines } from '../fixtures/jsonl.ts';
 import { scriptTest as nodeTest } from '../fixtures/platform.ts';
 import { isRetryableAssistantError, normalizeContext, renderSystemMessageUpdate, type AssistantMessageEvent, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { CLAUDE_CODE_VERSION, dataPaths, PROVIDER_ID } from '../../src/env.ts';
@@ -40,7 +41,7 @@ function setup(script: unknown[], options: Options = {}) {
   const binary = options.binary ?? FAKE;
   const service = openClaudeService({ paths, binary: async () => binary, settings: options.settings, maxProcesses: options.maxProcesses, idleMs: options.idleMs, oneShotIdleMs: options.oneShotIdleMs, extraUsage: options.extraUsage, maxReminderChars: options.maxReminderChars, onRateLimit: options.onRateLimit, rates: options.rates });
   const logFile = join(paths.configDir, 'log.jsonl');
-  const log = (): any[] => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const log = (): any[] => jsonLines(logFile);
   return { root, paths, service, log };
 }
 type Env = ReturnType<typeof setup>;

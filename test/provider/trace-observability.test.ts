@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { jsonLines } from '../fixtures/jsonl.ts';
 import { scriptTest as nodeTest } from '../fixtures/platform.ts';
 import { normalizeContext, type AssistantMessageEvent, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { dataPaths } from '../../src/env.ts';
@@ -31,7 +32,7 @@ function setup(script: unknown[], options: Partial<ServiceOptions> = {}) {
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   const service = openClaudeService({ paths, binary: async () => FAKE, settings: () => settings(), ...options });
   const file = join(paths.data, 'trace', 's1.jsonl');
-  const trace = (): any[] => existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const trace = (): any[] => jsonLines(file);
   const raw = () => existsSync(file) ? readFileSync(file, 'utf8') : '';
   return { root, paths, service, trace, raw };
 }

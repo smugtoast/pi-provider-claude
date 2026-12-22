@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after } from 'node:test';
+import { jsonLines } from '../fixtures/jsonl.ts';
 import { scriptTest as nodeTest } from '../fixtures/platform.ts';
 import { normalizeContext, type AssistantMessageEvent, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { dataPaths } from '../../src/env.ts';
@@ -32,9 +33,9 @@ function setup(script: unknown[], options: { settings?: () => ClaudeSettings; ma
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   const service = openClaudeService({ paths, binary: async () => FAKE, ...options });
   const logFile = join(paths.configDir, 'log.jsonl');
-  const log = (): any[] => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const log = (): any[] => jsonLines(logFile);
   const file = (session = 's1') => join(paths.data, 'trace', `${session}.jsonl`);
-  const trace = (session = 's1'): any[] => existsSync(file(session)) ? readFileSync(file(session), 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
+  const trace = (session = 's1'): any[] => jsonLines(file(session));
   return { root, paths, service, log, file, trace };
 }
 type Env = ReturnType<typeof setup>;
