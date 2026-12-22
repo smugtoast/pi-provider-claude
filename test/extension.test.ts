@@ -8,7 +8,7 @@ import { normalizeContext, type AssistantMessageEvent, type Message, type Provid
 import { binaryPath, claudePlatform, DownloadDeclined, PINNED } from '../src/binary.ts';
 import { CLAUDE_CODE_VERSION, dataPaths, PROVIDER_ID, type DataPaths } from '../src/env.ts';
 import { createExtension, ownerOf, type ExtensionOptions } from '../src/extension.ts';
-import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all';
+import { PRICES } from '../src/prices.ts';
 import { writeClaudeSettings } from '../src/settings.ts';
 import { createLimiter, WEB_CONCURRENCY, type Limiter } from '../src/web/limit.ts';
 import { EXTRA_USAGE_WARNING } from '../src/provider/provider.ts';
@@ -1427,7 +1427,7 @@ test('PRESERVE: a turn\'s answer and the billing guard are unchanged by the usag
 });
 
 // The web tools: a call is a Claude Haiku turn on the plan, so with the API-equivalent cost on it is priced as one.
-const haiku = () => getBuiltinModels('anthropic').find((m) => m.id === 'claude-haiku-5-5')!.cost;
+const haiku = () => PRICES['claude-haiku-5-5']!;
 const haikuCost = () => {
   const r = haiku();
   const cost = { input: 100 * r.input / 1e6, output: 20 * r.output / 1e6, cacheRead: 5 * r.cacheRead / 1e6, cacheWrite: 7 * r.cacheWrite / 1e6 };
@@ -1457,69 +1457,6 @@ test('API-equivalent cost on: a web call\'s usage, answered or failed after its 
     writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask' });
     assert.deepEqual((await call()).usage.cost, USAGE.cost, `${mode}: off again`);
   }
-});
-
-// A price catalog that cannot be read leaves the cost at 0 for that turn, says so once, and is tried again.
-const NOT_PRICED = /^pi-provider-claude: API-equivalent cost is on, but the model price catalog could not be read \(cannot find module\); turns and web calls show cost 0 until it can, and it is tried again on every turn\.$/;
-const flaky = () => {
-  const state = { available: false, asked: 0 };
-  const rates = async (id: string, skipped?: (reason: string) => void) => {
-    state.asked++;
-    if (!state.available) { skipped?.('cannot find module'); return undefined; }
-    return getBuiltinModels('anthropic').find((m) => m.id === id)?.cost;
-  };
-  return { state, rates };
-};
-
-test('API-equivalent cost on, catalog unreadable: a turn ends at cost 0 with one warning however many turns follow, and a later turn is priced', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(paths, [{ steps: [{ text: 'a', usage: { input_tokens: 10, output_tokens: 5 } }, { text: 'b', usage: { input_tokens: 10, output_tokens: 5 } }, { text: 'c', usage: { input_tokens: 10, output_tokens: 5 } }] }]);
-  mkdirSync(paths.data, { recursive: true });
-  writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
-  const { state, rates } = flaky();
-  const pi = load(paths, {}, [], undefined, null, undefined, undefined, { rates });
-  await pi.emit('session_start', { reason: 'startup' });
-  const messages: Message[] = [user('one')];
-  const costs: number[] = [];
-  for (const back of [false, false, true]) {
-    state.available = back;
-    const r = await turn(pi.providers[0]!, messages);
-    assert.equal(r.msg.stopReason, 'stop');
-    costs.push(r.msg.usage.cost.total);
-    messages.push(r.msg, user('next'));
-  }
-  assert.deepEqual(costs.slice(0, 2), [0, 0]);
-  assert.ok(costs[2]! > 0, 'priced as soon as the catalog is readable');
-  assert.equal(state.asked, 3, 'asked again on every turn');
-  assert.deepEqual(pi.shown.notify.filter(([m]) => /API-equivalent/.test(m)).map(([m, t]) => [NOT_PRICED.test(m), t]), [[true, 'warning']], 'one warning');
-  await pi.emit('session_shutdown');
-});
-
-test('API-equivalent cost on, catalog unreadable: a web call returns its usage at cost 0 and says so, and the next call is priced when the catalog is back', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  installWeb(paths, 'fetched');
-  mkdirSync(paths.data, { recursive: true });
-  writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
-  const { state, rates } = flaky();
-  const pi = load(paths, {}, [], undefined, null, undefined, undefined, { rates });
-  const call = () => pi.callTool('claude_web_fetch', { url: 'https://example.com/a' });
-  assert.equal((await call()).usage.cost.total, 0);
-  assert.equal((await call()).usage.cost.total, 0);
-  state.available = true;
-  assert.ok((await call()).usage.cost.total > 0);
-  assert.deepEqual(pi.shown.notify.filter(([m]) => /API-equivalent/.test(m)).map(([m, t]) => [NOT_PRICED.test(m), t]), [[true, 'warning']], 'one warning');
-});
-
-test('API-equivalent cost off: an unreadable catalog is never asked about, and nothing is said', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(paths, [{ steps: [{ text: 'a', usage: { input_tokens: 10, output_tokens: 5 } }] }]);
-  const { state, rates } = flaky();
-  const pi = load(paths, {}, [], undefined, null, undefined, undefined, { rates });
-  await pi.emit('session_start', { reason: 'startup' });
-  assert.equal((await turn(pi.providers[0]!, [user('one')])).msg.usage.cost.total, 0);
-  assert.equal(state.asked, 0);
-  assert.deepEqual(pi.shown.notify, []);
-  await pi.emit('session_shutdown');
 });
 
 // The trace: why a turn that never reached a process failed, and the binary's events, from the extension's own wiring.

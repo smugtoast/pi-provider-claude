@@ -23,7 +23,7 @@ npm test
 
 Two checks are not part of `npm test`:
 
-- `npm run conformance` runs the real pinned Claude Code binary against a scripted API on your machine. It downloads the binary (about 150 MB) once. Run it when your change touches how Claude Code is started or what it is sent.
+- `npm run conformance` runs the real pinned Claude Code binary against a scripted API on your machine. It downloads the binary (about 150 MB) once. Run it when your change touches how Claude Code is started or what it is sent, or a price in `src/prices.ts`.
 - The Gentle Shell contract tests need an installed `gentle-pi`: see [Maintaining](docs/maintaining.md#gentle-shell-updates).
 
 CI runs the typecheck, the tests, pi's oldest, dev and newest supported versions, the conformance suite, the Gentle Shell contract tests, and a lint of the workflows.

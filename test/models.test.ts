@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { after, test } from 'node:test';
 import { clampThinkingLevel, getSupportedThinkingLevels } from '@earendil-works/pi-ai';
-import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all';
 import { apiListRates } from '../src/cost.ts';
+import { PRICES } from '../src/prices.ts';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,29 +26,25 @@ test('pi still offers "off" on the models whose thinking Claude Code turns off',
   assert.deepEqual(offering, ['claude-opus-5', 'claude-sonnet-5']);
 });
 
-// A guard: the API-equivalent cost prices a model by its id in pi-ai's `anthropic` catalog (src/cost.ts), or, when the
-// catalog does not list it yet, like a model of its family that it does list; a model of ours with neither would
-// silently be priced at 0. Adding a model to models.ts without a price fails here instead. A model Claude Code reports
-// that the static list lacks is priced the same way, so the guard covers one too.
+// A guard: the API-equivalent cost prices a model by its row in the extension's table (src/prices.ts). A model added to
+// models.ts without a row fails here instead of being priced like an older one, or at 0. A model Claude Code reports that
+// the static list lacks is priced like the newest model of its family that is not newer.
 const REPORTED_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'];
 const reported = (resolvedModel: string, value = 'opus', extra: Record<string, unknown> = {}) => ({
   value, resolvedModel, displayName: value, description: 'Opus 5.7 · For complex work', supportsEffort: true, supportedEffortLevels: REPORTED_LEVELS, supportsAdaptiveThinking: true, supportsThinkingOff: false, ...extra,
 });
 const learned = (...entries: ReturnType<typeof reported>[]) => parseReportedModels(entries);
 
-test('every model the extension declares, and every one Claude Code could report, has a price: its own in the pi-ai anthropic catalog or a model of its family\'s, the one the API-equivalent cost reads', async () => {
-  const catalog = new Map(getBuiltinModels('anthropic').map((m) => [m.id, m.cost]));
+test('every model the extension declares has a price row of its own, and one Claude Code reports is priced like the newest older model of its family', () => {
+  for (const { id } of claudeModels(1_000_000)) {
+    assert.ok(Object.hasOwn(PRICES, id), `${id} has no row in src/prices.ts`);
+    const rates = apiListRates(id)!;
+    assert.ok(rates.input > 0 && rates.output > 0 && rates.cacheRead > 0 && rates.cacheWrite > 0, `${id} is priced at 0`);
+  }
   const ids = claudeModels(1_000_000, learned(reported('claude-opus-5-9'), reported('claude-haiku-5-9', 'haiku'))).map((m) => m.id);
   assert.ok(ids.includes('claude-opus-5-9') && ids.includes('claude-haiku-5-9'));
-  for (const id of ids) {
-    const rates = await apiListRates(id);
-    const family = id.split('-')[1];
-    // Its own price when the catalog has the model; else the price of one model of its family in the catalog.
-    const expected = catalog.has(id) ? [catalog.get(id)] : [...catalog].filter(([other]) => other.startsWith(`claude-${family}-`)).map(([, cost]) => cost);
-    assert.ok(expected.length > 0, `no price in the pi-ai catalog for ${id}, nor for a model of its family`);
-    assert.ok(expected.some((cost) => JSON.stringify(cost) === JSON.stringify(rates)), `${id}: cost.ts reads a price that is not its own or its family's`);
-    assert.ok(rates && rates.input > 0 && rates.output > 0 && rates.cacheRead > 0 && rates.cacheWrite > 0, `${id} is priced at 0`);
-  }
+  assert.deepEqual(apiListRates('claude-opus-5-9'), PRICES['claude-opus-5-6']);
+  assert.deepEqual(apiListRates('claude-haiku-5-9'), PRICES['claude-haiku-5-5']);
 });
 
 // ---- the models Claude Code reports (S2-S6, D2) ----

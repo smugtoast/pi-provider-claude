@@ -32,8 +32,9 @@ export interface ClaudeSettings {
    */
   idleCompaction?: IdleCompaction;
   /**
-   * Price each turn's `usage.cost` (and each web call's) at Anthropic's API list price for the same model, from pi-ai's
-   * catalog: an API-equivalent estimate, not what the subscription bills (default false: cost stays 0; absent reads as off).
+   * Price each turn's `usage.cost` (and each web call's) at Anthropic's API list price for the same model, from the
+   * extension's own table (prices.ts): an API-equivalent estimate, not what the subscription bills (default false: cost
+   * stays 0; absent reads as off).
    */
   apiCost?: boolean;
 }

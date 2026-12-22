@@ -11,9 +11,9 @@ import { after, mock } from 'node:test';
 import { scriptTest as nodeTest } from '../fixtures/platform.ts';
 import { isRetryableAssistantError, normalizeContext, renderSystemMessageUpdate, type AssistantMessageEvent, type Message, type SimpleStreamOptions } from '@earendil-works/pi-ai';
 import { CLAUDE_CODE_VERSION, dataPaths, PROVIDER_ID } from '../../src/env.ts';
-import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all';
 import type { RateLimitInfo } from '../../src/billing.ts';
-import type { Rates, RatesLookup } from '../../src/cost.ts';
+import type { RatesLookup } from '../../src/cost.ts';
+import { PRICES } from '../../src/prices.ts';
 import { claudeModel } from '../../src/models.ts';
 import { writeClaudeSettings, type ClaudeSettings } from '../../src/settings.ts';
 import { ASK_QUESTION, EXTRA_USAGE_WARNING, openClaudeService, type ExtraUsageHooks } from '../../src/provider/provider.ts';
@@ -28,7 +28,7 @@ const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
 type Options = { binary?: string; settings?: () => ClaudeSettings; maxProcesses?: number; idleMs?: number; oneShotIdleMs?: number; extraUsage?: ExtraUsageHooks; maxReminderChars?: number;
-  onRateLimit?: (info: RateLimitInfo, model?: string) => void; rates?: RatesLookup; onCostUnpriced?: (reason: string) => void };
+  onRateLimit?: (info: RateLimitInfo, model?: string) => void; rates?: RatesLookup };
 
 /** A service whose `claude` is the fake, following `script`; `log()` returns what the fake was given. */
 function setup(script: unknown[], options: Options = {}) {
@@ -38,7 +38,7 @@ function setup(script: unknown[], options: Options = {}) {
   mkdirSync(paths.configDir, { recursive: true });
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   const binary = options.binary ?? FAKE;
-  const service = openClaudeService({ paths, binary: async () => binary, settings: options.settings, maxProcesses: options.maxProcesses, idleMs: options.idleMs, oneShotIdleMs: options.oneShotIdleMs, extraUsage: options.extraUsage, maxReminderChars: options.maxReminderChars, onRateLimit: options.onRateLimit, rates: options.rates, onCostUnpriced: options.onCostUnpriced });
+  const service = openClaudeService({ paths, binary: async () => binary, settings: options.settings, maxProcesses: options.maxProcesses, idleMs: options.idleMs, oneShotIdleMs: options.oneShotIdleMs, extraUsage: options.extraUsage, maxReminderChars: options.maxReminderChars, onRateLimit: options.onRateLimit, rates: options.rates });
   const logFile = join(paths.configDir, 'log.jsonl');
   const log = (): any[] => existsSync(logFile) ? readFileSync(logFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [];
   return { root, paths, service, log };
@@ -1483,8 +1483,8 @@ test('a crash whose error output reads like a transient error is not retried by 
   } finally { await env.service.close(); }
 });
 
-// The API-equivalent cost. Prices are pi-ai's catalog for the `anthropic` provider's model with the same id, per million tokens.
-const listed = (id: string) => getBuiltinModels('anthropic').find((m) => m.id === id)!.cost;
+// The API-equivalent cost. Prices are the extension's own table (src/prices.ts), per million tokens.
+const listed = (id: string) => PRICES[id]!;
 const NO_PRICE = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, totalFromProvider: false };
 const USAGE_STEP = { input_tokens: 12, cache_read_input_tokens: 4000, cache_creation_input_tokens: 300, cache_creation: { ephemeral_1h_input_tokens: 200 }, output_tokens: 40 };
 /** The turn above at the list price `r`: the 1-hour part of the cache write costs twice the input price, as Anthropic bills it. */
@@ -1512,7 +1512,7 @@ test('API-equivalent cost on: a turn\'s usage.cost is its tokens at the list pri
   } finally { await env.service.close(); }
 });
 
-test('API-equivalent cost on: a turn over the catalog\'s long-context threshold is priced with its tier, and every turn reports its own cost', async () => {
+test('API-equivalent cost on: a turn over the long-context threshold is priced with its tier, and every turn reports its own cost', async () => {
   const model = listed('claude-haiku-5-5');
   const tier = model.tiers![0]!;
   const env = setup([{ steps: [{ text: 'a', usage: { input_tokens: 10, cache_read_input_tokens: tier.inputTokensAbove + 1000, output_tokens: 1_000_000 } }] }]);
@@ -1556,11 +1556,11 @@ test('API-equivalent cost is read again for every turn: turned on it prices the 
   } finally { await env.service.close(); }
 });
 
-test('API-equivalent cost on, a model with no match in the catalog: its cost stays 0', async () => {
+test('API-equivalent cost on, a model with no price and no family model: its cost stays 0', async () => {
   const env = setup([{ steps: [{ text: 'a', usage: USAGE_STEP }] }]);
   try {
     writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
-    const unlisted = { ...claudeModel('claude-sonnet-5-5')!, id: 'claude-not-in-the-catalog-9' };
+    const unlisted = { ...claudeModel('claude-sonnet-5-5')!, id: 'claude-not-in-the-table-9' };
     const stream = env.service.streamSimple(unlisted, normalizeContext({ systemPrompt: 'You are pi.', messages: [user('Go')], tools }), { sessionId: 's1' });
     for await (const _ of stream) { /* drain */ }
     const msg = await stream.result();
@@ -1606,31 +1606,3 @@ test('the rate-limit listener is given the model of the turn, with the usage sco
   } finally { await env.service.close(); }
 });
 
-// A catalog that could not be read is tried again on a later turn, and says once that cost stays 0.
-test('API-equivalent cost on, the price catalog unavailable: the turn goes on at cost 0, the owner is told once, and a later turn is priced when the catalog is back', async () => {
-  const unpriced: string[] = [];
-  let calls = 0;
-  let available = false;
-  const rates = async (id: string, skipped?: (reason: string) => void) => {
-    calls++;
-    if (!available) { skipped?.('cannot find module'); return undefined; }
-    return listed(id);
-  };
-  const env = setup([{ steps: [{ text: 'a', usage: USAGE_STEP }, { text: 'b', usage: USAGE_STEP }, { text: 'c', usage: USAGE_STEP }] }], { rates, onCostUnpriced: (reason) => unpriced.push(reason) });
-  try {
-    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
-    const messages: Message[] = [user('one')];
-    const costs = [];
-    for (const [i, back] of [false, false, true].entries()) {
-      available = back;
-      const r = await step(env, messages, { model: 'claude-sonnet-5-5' });
-      assert.equal(r.msg.stopReason, 'stop');
-      costs.push(r.msg.usage.cost);
-      messages.push(r.msg, user(`next ${i}`));
-    }
-    assert.deepEqual(costs.slice(0, 2), [NO_PRICE, NO_PRICE]);
-    close(costs[2]!, priced(listed('claude-sonnet-5-5')));
-    assert.equal(calls, 3, 'asked again on every turn');
-    assert.deepEqual(unpriced, ['cannot find module', 'cannot find module'], 'reported each time it fails to the extension, which says it once');
-  } finally { await env.service.close(); }
-});
