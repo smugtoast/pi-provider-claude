@@ -14,7 +14,8 @@ export interface Captured {
 
 export type Block =
   | { type: 'text'; text: string }
-  | { type: 'thinking'; thinking: string; signature: string }
+  /** `late`: empty deltas while the model reasons, then the whole summary, as Opus 5.6 and Sonnet 5.6 stream it. */
+  | { type: 'thinking'; thinking: string; signature: string; late?: boolean }
   | { type: 'tool_use'; id: string; name: string; input: unknown }
   | { type: 'server_tool_use'; id: string; name: string; input: unknown }
   | { type: 'web_search_tool_result'; tool_use_id: string; content: unknown };
@@ -100,6 +101,7 @@ export async function startMockApi(): Promise<MockApi> {
           send('content_block_delta', { index, delta: { type: 'text_delta', text: block.text } });
         } else if (block.type === 'thinking') {
           send('content_block_start', { index, content_block: { type: 'thinking', thinking: '', signature: '' } });
+          if (block.late) for (let i = 0; i < 3; i++) send('content_block_delta', { index, delta: { type: 'thinking_delta', thinking: '' } });
           send('content_block_delta', { index, delta: { type: 'thinking_delta', thinking: block.thinking } });
           send('content_block_delta', { index, delta: { type: 'signature_delta', signature: block.signature } });
         } else if (block.type === 'tool_use' || block.type === 'server_tool_use') {
