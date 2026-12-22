@@ -14,22 +14,23 @@ import { escapeRegExp } from './fixtures/regexp.ts';
 
 const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8');
 const ci = read('.github/workflows/ci.yml');
+const macos = read('.github/workflows/macos.yml');
 
-/** The text of job `id` in ci.yml: from its key to the next job's. */
-function job(id: string): string {
-  const start = ci.search(new RegExp(`^  ${id}:\\n`, 'm'));
-  assert.ok(start >= 0, `ci.yml has no job ${id}`);
-  const rest = ci.slice(start + 1);
+/** The text of job `id` in a workflow (ci.yml unless given): from its key to the next job's. */
+function job(id: string, workflow = ci): string {
+  const start = workflow.search(new RegExp(`^  ${id}:\\n`, 'm'));
+  assert.ok(start >= 0, `the workflow has no job ${id}`);
+  const rest = workflow.slice(start + 1);
   const next = rest.search(/^  [a-z][\w-]*:\n/m);
   return next < 0 ? rest : rest.slice(0, next);
 }
 
 const matrixOs = (text: string): string[] => /matrix:\n\s+os: \[([^\]]+)\]/.exec(text)![1]!.split(',').map((s) => s.trim());
 
-/** The six systems: Linux, macOS and Windows, x64 and arm64 each, with the labels GitHub documents for public repositories. */
-const SYSTEMS = ['ubuntu-24.04', 'ubuntu-24.04-arm', 'macos-26', 'macos-26-intel', 'windows-2025', 'windows-11-arm'];
+/** Linux and Windows, x64 and arm64 each, with the labels GitHub documents for public repositories. macOS is in macos.yml. */
+const SYSTEMS = ['ubuntu-24.04', 'ubuntu-24.04-arm', 'windows-2025', 'windows-11-arm'];
 
-test('the test and smoke jobs run on the six systems, and the first two keep the names `main` requires', () => {
+test('the test and smoke jobs run on Linux and Windows, and keep the names `main` requires', () => {
   for (const id of ['test', 'smoke']) {
     const text = job(id);
     assert.deepEqual(matrixOs(text), SYSTEMS, id);
@@ -39,11 +40,23 @@ test('the test and smoke jobs run on the six systems, and the first two keep the
   }
 });
 
+test('macOS runs in its own workflow, so a Mac runner GitHub cannot provide never fails ci: typecheck, tests and smoke test in one job', () => {
+  assert.doesNotMatch(ci, /os: \[[^\]]*macos|runs-on: macos/, 'ci.yml has no macOS job');
+  const text = job('macos', macos);
+  assert.deepEqual(matrixOs(text), ['macos-26', 'macos-26-intel']);
+  assert.match(text, /runs-on: \$\{\{ matrix\.os \}\}/);
+  assert.match(text, /fail-fast: false/);
+  assert.match(macos, /\non:\n  push:\n    branches: \[main\]\n  pull_request:\n/);
+  assert.match(text, /- run: npm run typecheck\n/);
+  assert.match(text, /run: npm test \| node test\/fixtures\/require-tests\.mjs\n/);
+  assert.match(text, /- if: \$\{\{ !cancelled\(\) \}\}\n        env:\n.*\n        shell: bash\n        run: npm run smoke /, 'a failed test does not hide the smoke result');
+});
+
 test('every job checks out first without keeping credentials, and sets up through the composite action, never setup-node itself', () => {
   assert.doesNotMatch(ci, /actions\/setup-node/);
   assert.doesNotMatch(ci, /npm install -g/);
-  for (const id of ['test', 'node-floor', 'pi', 'conformance', 'smoke', 'gentle-shell']) {
-    const text = job(id);
+  const jobs = ['test', 'node-floor', 'pi', 'conformance', 'smoke', 'gentle-shell'].map((id) => [id, job(id)] as const);
+  for (const [id, text] of [...jobs, ['macos', job('macos', macos)] as const]) {
     assert.match(text, /steps:\n      - uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+\n        with:\n          persist-credentials: false\n      - uses: \.\/\.github\/actions\/setup/, id);
   }
   assert.doesNotMatch(job('lint'), /actions\/setup/);
@@ -81,12 +94,13 @@ test('gpgSkip names the skip when gpg is missing, and throws instead when the CI
   assert.equal(gpgSkip({}, 'win32'), 'the pin scripts run gpg on Linux only', 'on Windows the gpg tests skip, with gpg or without');
 });
 
-test('the smoke job runs the real binary of each system from its own cache, with no secret', () => {
-  const text = job('smoke');
-  assert.match(text, /run: npm run smoke \| node test\/fixtures\/require-tests\.mjs\n/);
-  assert.match(text, /PI_PROVIDER_CLAUDE_CONFORMANCE_CACHE: \$\{\{ runner\.temp \}\}\/claude-code-smoke\n/);
-  assert.match(text, /path: \$\{\{ runner\.temp \}\}\/claude-code-smoke\/bin\n\s+key: claude-code-smoke-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ hashFiles\('src\/binary\.ts', 'src\/env\.ts'\) \}\}/);
-  assert.doesNotMatch(text, /secrets\./);
+test('the smoke test runs the real binary of each system from its own cache, with no secret', () => {
+  for (const text of [job('smoke'), job('macos', macos)]) {
+    assert.match(text, /run: npm run smoke \| node test\/fixtures\/require-tests\.mjs\n/);
+    assert.match(text, /PI_PROVIDER_CLAUDE_CONFORMANCE_CACHE: \$\{\{ runner\.temp \}\}\/claude-code-smoke\n/);
+    assert.match(text, /path: \$\{\{ runner\.temp \}\}\/claude-code-smoke\/bin\n\s+key: claude-code-smoke-\$\{\{ runner\.os \}\}-\$\{\{ runner\.arch \}\}-\$\{\{ hashFiles\('src\/binary\.ts', 'src\/env\.ts'\) \}\}/);
+    assert.doesNotMatch(text, /secrets\./);
+  }
   assert.equal(JSON.parse(read('package.json')).scripts.smoke, 'node --test test/platform/smoke.platform.ts');
 });
 
@@ -199,6 +213,7 @@ test('every job that runs the suite pipes it through require-tests, in bash on e
     const text = job(id);
     assert.match(text, /\n        shell: bash\n        run: npm (?:test|run smoke) \| node test\/fixtures\/require-tests\.mjs\n/, id);
   }
+  assert.equal(job('macos', macos).match(/\n      (?:- |  )shell: bash\n        run: npm (?:test|run smoke) \| node test\/fixtures\/require-tests\.mjs\n/g)?.length, 2, 'macos');
 });
 
 const REQUIRE_TESTS = fileURLToPath(new URL('./fixtures/require-tests.mjs', import.meta.url));

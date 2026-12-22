@@ -1,11 +1,12 @@
-# The typecheck and the tests on Linux (stable), macOS and Windows (experimental), x64 and arm64 each; the same tests on the
+# The typecheck and the tests on Linux (stable) and Windows (experimental), x64 and arm64 each; the same tests on the
 # oldest Node the extension supports; and the real pinned Claude Code binary of each system (`smoke`, and `conformance` on Linux).
+# macOS (experimental) is in macos.yml: GitHub often has no free Mac runner, and that must not fail this workflow.
 # The `test` job uses fakes for Claude Code and the npm registry; nothing in it signs in or downloads the real binary.
 #
 # Runner labels, from the standard GitHub-hosted runners of public repositories that GitHub documents
 # (docs.github.com/en/actions/reference/runners/github-hosted-runners, read 2026-12-16; the labels table is
 # github/docs data/reusables/actions/supported-github-runners.md and actions/runner-images README):
-#   Linux x64 ubuntu-24.04, Linux arm64 ubuntu-24.04-arm, macOS arm64 macos-26 (macos-latest), macOS x64 macos-26-intel,
+#   Linux x64 ubuntu-24.04, Linux arm64 ubuntu-24.04-arm, macOS arm64 macos-26 (macos-latest), macOS x64 macos-26-intel (macos.yml),
 #   Windows x64 windows-2025 (windows-latest), Windows arm64 windows-11-arm.
 # The check names are `<job> (<label>)`, and `main` requires the ones that exist: renaming a label renames its check.
 name: ci
@@ -28,7 +29,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -166,7 +167,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-26, macos-26-intel, windows-2025, windows-11-arm]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
