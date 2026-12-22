@@ -38,27 +38,35 @@ test('registrations of different versions in one process are not shared', async 
   assert.ok(existsSync(entryOf(paths, OLD)) && existsSync(entryOf(paths, '2.1.300')));
 });
 
-test('a second pi process still sees the record of each process, while both register concurrently under the one lock', { timeout: 30_000 }, async () => {
+test('a second pi process still sees the record of each process, while both register concurrently under the one lock', { timeout: 30_000 }, async (t) => {
   const paths = scratch();
   place(paths, OLD);
   const script = `
     import { installedBinary } from ${JSON.stringify(pathToFileURL(join(import.meta.dirname, '../../src/binary.ts')).href)};
     const paths = JSON.parse(process.argv[1]);
     const out = await Promise.all([1, 2, 3, 4].map(() => installedBinary(paths, { version: ${JSON.stringify(OLD)} })));
-    console.log(JSON.stringify({ pid: process.pid, out }));`;
-  const child = spawn(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(paths)], { stdio: ['ignore', 'pipe', 'inherit'] });
-  let stdout = '';
-  child.stdout.on('data', (d) => { stdout += d; });
+    console.log(JSON.stringify({ pid: process.pid, out }));
+    process.stdin.resume();`;
+  // The second process lives until its stdin ends, after the records are read: a registration removes the records of processes that ended.
+  const child = spawn(process.execPath, ['--input-type=module', '-e', script, JSON.stringify(paths)], { stdio: ['pipe', 'pipe', 'inherit'] });
+  t.after(() => { child.kill(); });
   const exited = new Promise<number | null>((r) => child.on('exit', r));
+  const answered = new Promise<string>((resolve, reject) => {
+    let stdout = '';
+    child.stdout.on('data', (d) => { stdout += d; if (stdout.includes('\n')) resolve(stdout); });
+    child.on('error', reject);
+    child.on('exit', (code) => reject(new Error(`the second process ended (${code}) before it answered`)));
+  });
   const bin = join(folderOf(paths, OLD), 'claude');
   const mine = await Promise.all([1, 2, 3, 4].map(() => installedBinary(paths, { version: OLD })));
   assert.deepEqual(mine, Array(4).fill(bin));
-  assert.equal(await exited, 0);
-  const theirs = JSON.parse(stdout) as { pid: number; out: unknown[] };
+  const theirs = JSON.parse(await answered) as { pid: number; out: unknown[] };
   assert.deepEqual(theirs.out, Array(4).fill(bin));
   assert.deepEqual(readdirSync(join(folderOf(paths, OLD), '.users')).sort(), [String(process.pid), String(theirs.pid)].sort());
   assert.match(readFileSync(entryOf(paths, OLD, theirs.pid), 'utf8'), new RegExp(`^${theirs.pid}( \\d+)?\\n$`));
   assert.equal(existsSync(lockOf(paths)), false, 'no lock is left');
+  child.stdin.end();
+  assert.equal(await exited, 0);
 });
 
 test('a registration that cannot write its record is shared too: every caller still gets the binary, and a busy lock does not stop them', async () => {
