@@ -872,6 +872,49 @@ test('a shorter history for the same session (after compaction) starts a new pro
   } finally { await env.service.close(); }
 });
 
+const noteCall = { toolCalls: [{ name: 'read_note', args: { name: 'n' } }] };
+
+test('a process awaiting a tool result that pi compacted away is stopped after idleMs, not kept for the tool', async () => {
+  const env = setup([{ steps: [noteCall, { text: 'b' }] }], { idleMs: 1000 });
+  try {
+    await step(env, [user('one')]);
+    await step(env, [user('Summary of the conversation so far.'), user('two')]);
+    const [old] = env.log().filter((l) => l.kind === 'spawn').map((l) => l.pid);
+    assert.doesNotThrow(() => process.kill(old, 0), 'not stopped at once: its tool may still be running');
+    await until(() => !isAlive(old), 'the process pi left behind to be stopped');
+  } finally { await env.service.close(); }
+});
+
+test('a process awaiting a tool result goes on when the result comes after another history of its session', async () => {
+  const env = setup([{ steps: [noteCall, { text: 'side' }, noteCall, { text: 'end' }] }], { idleMs: 1000 });
+  try {
+    const messages: Message[] = [user('one')];
+    const first = await step(env, messages);
+    await step(env, [user('another history'), user('two')]);
+    messages.push(first.msg, result(toolCalls(first.events)[0].id, 'read_note', 'the note'));
+    const second = await step(env, messages);
+    assert.equal(second.msg.stopReason, 'toolUse', second.msg.errorMessage);
+    const pids = env.log().filter((l) => l.kind === 'spawn').map((l) => l.pid);
+    assert.equal(pids.length, 2, 'the first process took the result');
+    await until(() => !isAlive(pids[1]), 'the idle process of the other history to be stopped');
+    await new Promise((r) => setTimeout(r, 1500));
+    assert.doesNotThrow(() => process.kill(pids[0], 0), 'once continued, it waits for its next tool as before');
+  } finally { await env.service.close(); }
+});
+
+test('a full pool closes a process pi left behind with a tool call before an idle one', async () => {
+  const env = setup([{ steps: [{ text: 'other' }, noteCall, { text: 'b' }, { text: 'c' }] }], { idleMs: 60_000, maxProcesses: 3 });
+  try {
+    await step(env, [user('other')], { sessionId: 's2' });
+    await step(env, [user('one')]);
+    await step(env, [user('Summary of the conversation so far.'), user('two')]);
+    await step(env, [user('third')], { sessionId: 's3' });
+    const [other, old] = env.log().filter((l) => l.kind === 'spawn').map((l) => l.pid);
+    await until(() => !isAlive(old), 'the process pi left behind to be closed');
+    assert.doesNotThrow(() => process.kill(other, 0), 'the older idle conversation stays warm');
+  } finally { await env.service.close(); }
+});
+
 test('a new process of another session leaves this session\'s warm process alone', async () => {
   const env = setup([{ steps: [{ text: 'a' }, { text: 'b' }] }], { idleMs: 60_000 });
   try {
