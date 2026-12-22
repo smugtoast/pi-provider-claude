@@ -1,5 +1,5 @@
-# The typecheck, the tests and the smoke test (the real pinned Claude Code binary, test/platform/smoke.platform.ts) on macOS, arm64
-# and x64. One job per system runs all three, so a run asks GitHub for one Mac per system, not two.
+# The typecheck, the tests and the smoke test (the real pinned Claude Code binary, test/platform/smoke.platform.ts) on macOS: arm64
+# on pull requests and on main, x64 on main only. One job per system runs all three, so a run asks GitHub for one Mac per system, not two.
 #
 # It is not part of ci.yml, and `main` does not require it: GitHub often has no free macOS arm64 runner, and a job no runner takes
 # is cancelled after 15 minutes or more ("The job was not acquired by Runner of type hosted"), which fails its workflow. macOS is
@@ -23,7 +23,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, macos-26-intel]
+        # arm64 everywhere; x64 (Intel) only after a merge to main, to use one Mac per pull request.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["macos-26"]' || '["macos-26","macos-26-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:

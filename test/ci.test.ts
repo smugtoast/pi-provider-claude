@@ -43,7 +43,7 @@ test('the test and smoke jobs run on Linux and Windows, and keep the names `main
 test('macOS runs in its own workflow, so a Mac runner GitHub cannot provide never fails ci: typecheck, tests and smoke test in one job', () => {
   assert.doesNotMatch(ci, /os: \[[^\]]*macos|runs-on: macos/, 'ci.yml has no macOS job');
   const text = job('macos', macos);
-  assert.deepEqual(matrixOs(text), ['macos-26', 'macos-26-intel']);
+  assert.match(text, /os: \$\{\{ fromJSON\(github\.event_name == 'pull_request' && '\["macos-26"\]' \|\| '\["macos-26","macos-26-intel"\]'\) \}\}\n/, 'x64 on main only');
   assert.match(text, /runs-on: \$\{\{ matrix\.os \}\}/);
   assert.match(text, /fail-fast: false/);
   assert.match(macos, /\non:\n  push:\n    branches: \[main\]\n  pull_request:\n/);

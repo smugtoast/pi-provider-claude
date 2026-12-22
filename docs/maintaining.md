@@ -63,7 +63,7 @@ The workflow has no secret and never writes to the repository: it can only read 
 
 `GENTLE_SHELL_DIR=<an installed gentle-pi> node --test test/gentle-shell/*.test.ts` runs the [contract tests with Gentle Shell](#gentle-shell-updates) (skipped without it; CI runs them in the `gentle-shell` job).
 
-macOS has its own workflow, `macos.yml`: one job per system runs the typecheck, the tests and the smoke test. `main` does not require it, because GitHub often has no free macOS arm64 runner and cancels the job after 15 minutes or more. A failed `macos` run stops neither a merge nor the auto-merge of the update workflows, so look at the latest one on `main` before a release.
+macOS has its own workflow, `macos.yml`: one job per system runs the typecheck, the tests and the smoke test, on arm64 for pull requests and on arm64 and x64 for `main`. `main` does not require it, because GitHub often has no free macOS arm64 runner and cancels the job after 15 minutes or more. A failed `macos` run stops neither a merge nor the auto-merge of the update workflows, so look at the latest one on `main` before a release.
 
 The `bun` job (not a required check) runs the suite on Bun and the extension in the newest standalone pi, whose executable is built with Bun; pi from npm and Gentle Shell run on Node, which stays the runtime the extension is developed for. To run them: `bun test --parallel --timeout 120000 test`, and `PI_BIN=<a standalone pi> node --test test/e2e/pi.test.ts`. The Bun version is pinned by hand in the job.
 
