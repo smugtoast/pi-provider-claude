@@ -43,7 +43,7 @@ Also, not compared in the benchmark:
 ## Requirements
 
 - Node.js 22.19 or later.
-- pi 1.2.0 or later, or Gentle Shell. Recommended: the newest pi it was tested with, 1.10.0. CI also runs the oldest supported pi (1.2.0) and the dev pi its types come from, 1.10.0.
+- pi 1.2.0 or later, or Gentle Shell. Recommended: the newest pi it was tested with, 1.11.0. CI also runs the oldest supported pi (1.2.0) and the dev pi its types come from, 1.11.0.
 - A Claude subscription plan that you can sign in to with Claude Code.
 - Network access to the npm registry, once, to download Claude Code.
 - Platform: Linux x64 or arm64 (glibc) is stable. macOS and Windows are experimental: see [docs/install.md](docs/install.md#platforms).
