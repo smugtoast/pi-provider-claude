@@ -6,7 +6,7 @@
 // pi-ai is read as a namespace: a pi that lacks a value must reach the check in pi-check.ts, not fail when this module links.
 import * as piAi from '@earendil-works/pi-ai';
 import type { Provider, SimpleStreamOptions, Usage } from '@earendil-works/pi-ai';
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
+import type { ExtensionAPI, ExtensionContext, SessionCompactEvent } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { NOT_SIGNED_IN, signInState } from './account.ts';
 import { assertNotBlocked, declinedMessage, guardExtraUsage, type ExtraUsageHooks } from './billing.ts';
@@ -100,6 +100,9 @@ export function ownerOf(ctx: ExtensionContext): Owner {
     ...(ctx.hasUI ? { async choose(title: string, options: string[]) { return (await ctx.ui.select(title, options)) ?? null; } } : {}),
   };
 }
+
+/** What pi says triggered a compaction; no other word goes into the trace. */
+const COMPACTION_REASONS = ['manual', 'threshold', 'overflow'];
 
 /** The extension's web tools. */
 const WEB_TOOLS = ['claude_web_search', 'claude_web_fetch'];
@@ -305,11 +308,25 @@ export function createExtension(options: ExtensionOptions = {}) {
       await closing?.close();
     });
 
+    // A compaction pi finished (its own, idle or not) goes into the trace, so `/claude-trace` can tell that the next call could
+    // not read the old cache. Numbers and pi's enumerated reason only: the event also holds the summary, which is never written.
+    // It only observes: with the trace off nothing is written, and no failure reaches pi.
+    const recordCompaction = (event: SessionCompactEvent, ctx: ExtensionContext) => {
+      try {
+        const tokensBefore = event.compactionEntry?.tokensBefore;
+        trace().at(ctx.sessionManager.getSessionId())('compaction', {
+          ...(Number.isFinite(tokensBefore) ? { tokensBefore } : {}),
+          ...(COMPACTION_REASONS.includes(event.reason) ? { reason: event.reason } : {}),
+        });
+      } catch { /* the trace only observes */ }
+    };
+
     // Idle compaction (src/idle-compaction.ts).
     registerIdleCompaction(pi, {
       settings: () => readClaudeSettings(paths.data),
       service: () => service,
       trace,
+      compacted: recordCompaction,
       ...(options.idleCompactionDelayMs !== undefined ? { delayMs: options.idleCompactionDelayMs } : {}),
     });
 

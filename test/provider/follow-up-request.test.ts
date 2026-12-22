@@ -398,3 +398,21 @@ test('settle: a call answered by Claude Code in one response does not make the n
     assert.deepEqual(r.msg.content.flatMap((c) => c.type === 'toolCall' ? [c.name] : []), ['read_note']);
   } finally { await env.service.close(); }
 });
+
+test('the trace of a turn of several responses also holds how many, what the first read and what the last read and wrote; one response adds nothing', async () => {
+  const usage = (read: number, write: number) => ({ cache_read_input_tokens: read, cache_creation_input_tokens: write });
+  const env = setup([{ steps: [{ empty: true, usage: usage(100, 5) }, { empty: true, usage: usage(150, 7) }, { text: 'Third.', usage: usage(200, 11) },
+    { text: 'Plain.', usage: usage(300, 13) }] }]);
+  try {
+    const messages: Message[] = [user('Hello')];
+    const first = await step(env, messages);
+    assert.equal(first.msg.stopReason, 'stop', first.msg.errorMessage);
+    messages.push(first.msg, user('Again'));
+    await step(env, messages);
+    const [several, one] = env.trace().filter((e) => e.event === 'turn-end');
+    assert.deepEqual([several.cacheRead, several.cacheWrite], [450, 23], 'the sums are unchanged');
+    assert.deepEqual([several.responses, several.firstCacheRead, several.lastCacheRead, several.lastCacheWrite], [3, 100, 200, 11]);
+    assert.deepEqual([one.cacheRead, one.cacheWrite], [300, 13]);
+    assert.deepEqual(['responses', 'firstCacheRead', 'lastCacheRead', 'lastCacheWrite'].filter((k) => k in one), []);
+  } finally { await env.service.close(); }
+});

@@ -252,3 +252,91 @@ test('extra usage: each billed response is counted by mode and decision', () => 
   assert.ok(!out.includes('Secret'));
   assert.ok(!text(join(turn('2026-12-14T06:00:00.000Z'))).includes('Extra Usage'));
 });
+
+// ---- turns of more than one response ----
+
+/** A turn Claude Code went on with by itself: the sums, and what its first and last responses read and wrote. */
+const several = (t: string, sum: [number, number], first: number, last: [number, number]) =>
+  end(t, sum[0], sum[1], { responses: 2, firstCacheRead: first, lastCacheRead: last[0], lastCacheWrite: last[1] });
+const calls = (...ends: string[]) => join(...ends.flatMap((e, i) => [turn(`2026-12-14T06:0${i}:00.000Z`), e]));
+
+test('breaks: a turn of several responses is measured by what its last response had cached, not by the sums, which the totals keep', () => {
+  const trace = calls(several('2026-12-14T06:00:05.000Z', [279_478, 1_300], 138_000, [141_478, 800]), end('2026-12-14T06:01:05.000Z', 141_932, 238));
+  const s = summarizeTrace(trace);
+  assert.deepEqual([s.breaks, s.tokensLost], [[], 0]);
+  assert.deepEqual([s.cacheRead, s.cacheWrite], [421_410, 1_538]);
+  assert.match(text(trace), /^Cache: 421,410 tokens read, 1,538 written$/m);
+  assert.match(text(trace), /^Cache breaks \(.*\): none$/m);
+});
+
+test('breaks: a real miss in the first response of a turn of several responses is a break, though the turn as a whole read much', () => {
+  const trace = calls(end('2026-12-14T06:00:05.000Z', 140_000, 2_000), several('2026-12-14T06:01:05.000Z', [142_500, 143_000], 0, [142_500, 500]));
+  const s = summarizeTrace(trace);
+  assert.deepEqual(s.breaks.map((b) => [b.t, b.tokens, b.written]), [['2026-12-14T06:01:05.000Z', 142_000, 143_000]]);
+});
+
+test('breaks: a trace from before the per-response counts reads as it did: the sums of a turn are what the next call is measured against', () => {
+  const trace = calls(end('2026-12-14T06:00:05.000Z', 279_478, 1_300), end('2026-12-14T06:01:05.000Z', 141_932, 238));
+  assert.deepEqual(summarizeTrace(trace).breaks.map((b) => b.tokens), [138_846]);
+});
+
+// ---- breaks after a compaction ----
+
+const compaction = (t: string) => line(t, 'compaction', { tokensBefore: 250_000, reason: 'threshold' });
+const idle = (t: string, outcome = 'compacted') => line(t, 'idle-compaction', { tokensBefore: 250_000, outcome, duration: 5 });
+const full = (t: string) => join(turn(t), end(t, 100_000, 500)).trimEnd();
+const short = (t: string) => join(turn(t), end(t, 20_000, 5_000)).trimEnd();
+const HEADER = 'Cache breaks (more than 10,000 tokens, and more than 25%, of what the call before had cached were not read): ';
+
+test('breaks: the first answered conversation call after a compaction is marked compacted and counted apart; only that call', () => {
+  const trace = join(full('2026-12-14T06:00:00.000Z'), compaction('2026-12-14T06:01:00.000Z'), short('2026-12-14T06:02:00.000Z'),
+    full('2026-12-14T06:03:00.000Z'), short('2026-12-14T06:04:00.000Z'));
+  const s = summarizeTrace(trace);
+  assert.deepEqual(s.breaks.map((b) => [b.t, b.tokens, b.compacted, b.reasons]), [
+    ['2026-12-14T06:02:00.000Z', 80_500, true, ['pi compacted the conversation']],
+    ['2026-12-14T06:04:00.000Z', 80_500, undefined, []],
+  ]);
+  assert.deepEqual(section(text(trace), 'Cache breaks'), [
+    `${HEADER}2, 161,000 tokens not read (1 after a compaction, 80,500 tokens)`,
+    '  2026-12-14T06:02:00.000Z  80,500 tokens not read (5,000 written)  pi compacted the conversation',
+    '  2026-12-14T06:04:00.000Z  80,500 tokens not read (5,000 written)  no reason recorded',
+  ]);
+});
+
+test('breaks: failed turns and one-shot calls between do not use up the compaction; an answered call that read its cache does', () => {
+  const between = join(full('2026-12-14T06:00:00.000Z'), compaction('2026-12-14T06:01:00.000Z'),
+    turn('2026-12-14T06:02:00.000Z'), line('2026-12-14T06:02:01.000Z', 'turn-end', { stopReason: 'error', reason: 'api-error', cacheRead: 0, cacheWrite: 0 }),
+    turn('2026-12-14T06:03:00.000Z', { tools: 0, oneShot: true }), end('2026-12-14T06:03:01.000Z', 0, 9_000, { oneShot: true }),
+    short('2026-12-14T06:04:00.000Z'));
+  assert.deepEqual(summarizeTrace(between).breaks.map((b) => [b.t, b.compacted]), [['2026-12-14T06:04:00.000Z', true]]);
+  const used = join(full('2026-12-14T06:00:00.000Z'), compaction('2026-12-14T06:01:00.000Z'), full('2026-12-14T06:02:00.000Z'), short('2026-12-14T06:03:00.000Z'));
+  assert.deepEqual(summarizeTrace(used).breaks.map((b) => b.compacted), [undefined]);
+});
+
+test('breaks: an idle compaction that compacted marks the next call, once even with pi\'s event beside it; one that did not, marks nothing', () => {
+  const both = join(full('2026-12-14T06:00:00.000Z'), compaction('2026-12-14T06:50:00.000Z'), idle('2026-12-14T06:50:00.100Z'),
+    short('2026-12-14T06:51:00.000Z'), full('2026-12-14T06:52:00.000Z'), short('2026-12-14T06:53:00.000Z'));
+  assert.deepEqual(summarizeTrace(both).breaks.map((b) => b.compacted), [true, undefined]);
+  assert.match(text(both), /2, 161,000 tokens not read \(1 after a compaction, 80,500 tokens\)$/m);
+  const alone = join(full('2026-12-14T06:00:00.000Z'), idle('2026-12-14T06:50:00.000Z'), short('2026-12-14T06:51:00.000Z'));
+  assert.deepEqual(summarizeTrace(alone).breaks.map((b) => b.compacted), [true]);
+  for (const outcome of ['cancelled', 'failed']) {
+    const not = join(full('2026-12-14T06:00:00.000Z'), idle('2026-12-14T06:50:00.000Z', outcome), short('2026-12-14T06:51:00.000Z'));
+    assert.deepEqual(summarizeTrace(not).breaks.map((b) => b.compacted), [undefined], outcome);
+  }
+});
+
+test('breaks: one that is both after a compaction and expired by time is counted once, as compacted', () => {
+  const trace = join(full('2026-12-14T06:00:00.000Z'), compaction('2026-12-14T06:01:00.000Z'), short('2026-12-14T09:00:00.000Z'),
+    full('2026-12-14T09:01:00.000Z'), short('2026-12-14T11:00:00.000Z'));
+  assert.deepEqual(section(text(trace), 'Cache breaks').slice(0, 2), [
+    `${HEADER}2, 161,000 tokens not read (1 after a compaction, 80,500 tokens; 1 expired by time, 80,500 tokens)`,
+    '  2026-12-14T09:00:00.000Z  80,500 tokens not read (5,000 written)  pi compacted the conversation; expired by time: idle for more than an hour, the cache lasts 1 hour',
+  ]);
+});
+
+test('breaks: a first difference at message 0 is not taken for a compaction: only a compaction event is', () => {
+  const trace = join(full('2026-12-14T06:00:00.000Z'), turn('2026-12-14T06:01:00.000Z'),
+    line('2026-12-14T06:01:00.050Z', 'skip', { process: 'aaaaaaaa', reason: 'history-prefix-mismatch', index: 0 }), end('2026-12-14T06:01:03.000Z', 20_000, 5_000));
+  assert.deepEqual(summarizeTrace(trace).breaks.map((b) => b.compacted), [undefined]);
+});
