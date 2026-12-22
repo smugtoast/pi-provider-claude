@@ -71,3 +71,19 @@ test('API-equivalent cost is saved and read back, and saving the others without 
   assert.equal(readClaudeSettings(dir).apiCost, false);
   assert.equal(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')).apiCost, false);
 });
+
+test('the web search and fetch settings are saved and read back; a missing or odd model reads as the default, an odd effort as none', () => {
+  const dir = scratch('ppc-settings-');
+  const base = { claudeCodeContext: false, extraUsage: 'ask' } as const;
+  writeClaudeSettings(dir, { ...base, webSearch: { model: 'claude-sonnet-5-6', effort: 'high' }, webFetch: { model: 'claude-opus-5-6' } });
+  const read = readClaudeSettings(dir);
+  assert.deepEqual([read.webSearch, read.webFetch], [{ model: 'claude-sonnet-5-6', effort: 'high' }, { model: 'claude-opus-5-6' }]);
+  writeClaudeSettings(dir, base);
+  assert.deepEqual([readClaudeSettings(dir).webSearch, readClaudeSettings(dir).webFetch], [undefined, undefined]);
+  for (const odd of ['claude-opus-5-6', null, 7, {}, { model: 'opus' }, { model: '--help' }, { effort: 'high' }]) {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ webSearch: odd }));
+    assert.equal(readClaudeSettings(dir).webSearch, undefined, JSON.stringify(odd));
+  }
+  writeFileSync(join(dir, 'settings.json'), JSON.stringify({ webFetch: { model: 'claude-opus-5-6', effort: 'huge' } }));
+  assert.deepEqual(readClaudeSettings(dir).webFetch, { model: 'claude-opus-5-6' });
+});

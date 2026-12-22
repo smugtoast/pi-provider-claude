@@ -144,7 +144,7 @@ Set in `/claude-settings`. They apply from the next Claude turn unless the page 
 |---|---|---|
 | Claude Code context | off | Off: pi's system prompt replaces Claude Code's. On: Claude Code keeps its own and pi's is added after it. |
 | Extra usage | ask | `ask`, `strict` or `allow`: what happens when a request is billed to Extra Usage instead of your plan. |
-| Web tools | on | Whether the model sees the two web tools. Each call is a Haiku turn on your plan. |
+| Web tools | on | Whether the model sees the two web tools, and the model and effort each one runs on (Haiku by default). Each call is a turn on your plan. |
 | Context window | 400K | `400K` or `1M`: the window the models declare, which pi compacts near. |
 | Idle compaction | 200K | `off`, `100K`, `200K` or `300K`: the context size from which an idle conversation is summarized. |
 | Trace | off | Records why cache reads drop, as metadata only. `PI_PROVIDER_CLAUDE_TRACE=1` turns it on too. |

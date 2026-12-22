@@ -2,6 +2,7 @@
 // a change applies from the next Claude turn.
 import { readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { EFFORT_LEVELS, MODEL_ID, type Effort } from './models.ts';
 
 export interface ClaudeSettings {
   /** Keep Claude Code's own system prompt and add pi's to it, instead of replacing it (default false: pi's replaces it). */
@@ -37,7 +38,25 @@ export interface ClaudeSettings {
    * stays 0; absent reads as off).
    */
   apiCost?: boolean;
+  /** What `claude_web_search` runs on; absent (the default) is `WEB_MODEL` (web/web.ts) with no effort sent. */
+  webSearch?: WebRun;
+  /** The same for `claude_web_fetch`. */
+  webFetch?: WebRun;
 }
+
+/** The model of a web tool's runs and the effort sent for it; without `effort` none is sent and Claude Code uses its own. */
+export interface WebRun { model: string; effort?: Effort }
+
+/** `webSearch` and `webFetch` as saved: a missing or odd model leaves the setting out (the default), an odd effort is dropped. */
+const webRuns = (saved: { webSearch?: unknown; webFetch?: unknown } | null | undefined): Pick<ClaudeSettings, 'webSearch' | 'webFetch'> => {
+  const read = (value: unknown): WebRun | undefined => {
+    const { model, effort } = (value ?? {}) as { model?: unknown; effort?: unknown };
+    if (typeof model !== 'string' || !MODEL_ID.test(model)) return undefined;
+    return { model, ...((EFFORT_LEVELS as readonly unknown[]).includes(effort) ? { effort: effort as Effort } : {}) };
+  };
+  const webSearch = read(saved?.webSearch), webFetch = read(saved?.webFetch);
+  return { ...(webSearch ? { webSearch } : {}), ...(webFetch ? { webFetch } : {}) };
+};
 
 export const CONTEXT_WINDOWS = ['400k', '1m'] as const;
 export type ContextWindow = (typeof CONTEXT_WINDOWS)[number];
@@ -61,15 +80,15 @@ const FILE = 'settings.json';
 export function readClaudeSettings(dataDir: string): ClaudeSettings {
   try {
     const saved = JSON.parse(readFileSync(join(dataDir, FILE), 'utf8'));
-    return { claudeCodeContext: saved?.claudeCodeContext === true, extraUsage: mode(saved?.extraUsage), webTools: saved?.webTools !== false, contextWindow: contextWindow(saved?.contextWindow), trace: saved?.trace === true, idleCompaction: idleCompaction(saved?.idleCompaction), apiCost: saved?.apiCost === true };
+    return { claudeCodeContext: saved?.claudeCodeContext === true, extraUsage: mode(saved?.extraUsage), webTools: saved?.webTools !== false, contextWindow: contextWindow(saved?.contextWindow), trace: saved?.trace === true, idleCompaction: idleCompaction(saved?.idleCompaction), apiCost: saved?.apiCost === true, ...webRuns(saved) };
   } catch {
     return { claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false };
   }
 }
 
 /** Saves the settings in `dataDir` (which must exist), readable by the owner only. */
-export function writeClaudeSettings(dataDir: string, settings: Pick<ClaudeSettings, 'claudeCodeContext' | 'extraUsage'> & Partial<Pick<ClaudeSettings, 'webTools' | 'contextWindow' | 'trace' | 'idleCompaction' | 'apiCost'>>): void {
+export function writeClaudeSettings(dataDir: string, settings: Pick<ClaudeSettings, 'claudeCodeContext' | 'extraUsage'> & Partial<Pick<ClaudeSettings, 'webTools' | 'contextWindow' | 'trace' | 'idleCompaction' | 'apiCost' | 'webSearch' | 'webFetch'>>): void {
   const temp = join(dataDir, `.${FILE}.${process.pid}`);
-  writeFileSync(temp, JSON.stringify({ claudeCodeContext: settings.claudeCodeContext, extraUsage: settings.extraUsage, webTools: settings.webTools !== false, contextWindow: contextWindow(settings.contextWindow), trace: settings.trace === true, idleCompaction: idleCompaction(settings.idleCompaction), apiCost: settings.apiCost === true }) + '\n', { mode: 0o600 });
+  writeFileSync(temp, JSON.stringify({ claudeCodeContext: settings.claudeCodeContext, extraUsage: settings.extraUsage, webTools: settings.webTools !== false, contextWindow: contextWindow(settings.contextWindow), trace: settings.trace === true, idleCompaction: idleCompaction(settings.idleCompaction), apiCost: settings.apiCost === true, ...webRuns(settings) }) + '\n', { mode: 0o600 });
   renameSync(temp, join(dataDir, FILE));
 }
