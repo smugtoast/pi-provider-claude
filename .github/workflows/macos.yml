@@ -32,8 +32,9 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup # zizmor: ignore[self-repository] actionlint 1.7.12 does not accept the $/ form yet; the checkout step is kept in every job
       - run: npm run typecheck
+      # `npm test` without its --test-concurrency=6: some tests measure time, and these runners are slow.
       - shell: bash
-        run: npm test | node test/fixtures/require-tests.mjs
+        run: node --test --test-timeout=120000 "test/**/*.test.ts" | node test/fixtures/require-tests.mjs
       # Also after a failed test: the two results are separate. The binary is cached per pin, system and architecture, as in ci.yml.
       - if: ${{ !cancelled() }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

@@ -48,7 +48,7 @@ test('macOS runs in its own workflow, so a Mac runner GitHub cannot provide neve
   assert.match(text, /fail-fast: false/);
   assert.match(macos, /\non:\n  push:\n    branches: \[main\]\n  pull_request:\n/);
   assert.match(text, /- run: npm run typecheck\n/);
-  assert.match(text, /run: npm test \| node test\/fixtures\/require-tests\.mjs\n/);
+  assert.match(text, /run: node --test --test-timeout=120000 "test\/\*\*\/\*\.test\.ts" \| node test\/fixtures\/require-tests\.mjs\n/, 'the suite of npm test, with node\'s own concurrency');
   assert.match(text, /- if: \$\{\{ !cancelled\(\) \}\}\n        env:\n.*\n        shell: bash\n        run: npm run smoke /, 'a failed test does not hide the smoke result');
 });
 
@@ -209,7 +209,7 @@ test('the update workflows merge by squash, and name docs/maintaining.md, not th
 
 test('the test script quotes its glob with double quotes, which cmd.exe (npm on Windows) and sh both take off; single quotes reach node as part of the pattern on Windows and no test runs', () => {
   const script: string = JSON.parse(read('package.json')).scripts.test;
-  assert.equal(script, 'node --test --test-timeout=120000 "test/**/*.test.ts"');
+  assert.equal(script, 'node --test --test-concurrency=6 --test-timeout=120000 "test/**/*.test.ts"');
   assert.doesNotMatch(script, /'/);
 });
 
@@ -222,7 +222,7 @@ test('every job that runs the suite pipes it through require-tests, in bash on e
     const text = job(id);
     assert.match(text, /\n        shell: bash\n        run: npm (?:test|run smoke) \| node test\/fixtures\/require-tests\.mjs\n/, id);
   }
-  assert.equal(job('macos', macos).match(/\n      (?:- |  )shell: bash\n        run: npm (?:test|run smoke) \| node test\/fixtures\/require-tests\.mjs\n/g)?.length, 2, 'macos');
+  assert.equal(job('macos', macos).match(/\n      (?:- |  )shell: bash\n        run: (?:node --test|npm run smoke) [^\n]*\| node test\/fixtures\/require-tests\.mjs\n/g)?.length, 2, 'macos');
 });
 
 const REQUIRE_TESTS = fileURLToPath(new URL('./fixtures/require-tests.mjs', import.meta.url));

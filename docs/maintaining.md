@@ -55,7 +55,7 @@ The workflow has no secret and never writes to the repository: it can only read 
 
 ## Tests
 
-`npm test` runs the tests against fake Claude Code binaries and a fake npm registry. Nothing signs in or downloads the real binary. `npm run typecheck` checks the types.
+`npm test` runs the tests against fake Claude Code binaries and a fake npm registry. Nothing signs in or downloads the real binary. `npm run typecheck` checks the types. The tests mostly wait for processes, so six files run at once whatever the number of cores; ten at once made a test fail on four cores.
 
 `npm run smoke` runs the extension on the real pinned Claude Code binary of the system you are on (Linux, macOS or Windows; x64 or arm64) against a scripted API on 127.0.0.1 with a made-up token: a turn, a tool call, a follow-up, a clean stop, the web tools and an abort. It downloads the binary once (into `~/.cache/pi-provider-claude-conformance`, or `PI_PROVIDER_CLAUDE_CONFORMANCE_CACHE`) and signs nothing in. CI runs it on all six systems (the `smoke` job of `ci.yml` on Linux and Windows, `macos.yml` on macOS); what it leaves unproven is the credentials file and the macOS Keychain, which stay with a person on each system.
 
