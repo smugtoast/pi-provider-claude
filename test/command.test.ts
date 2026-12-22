@@ -1,7 +1,7 @@
 // The commands against the fake binary; nothing signs in or downloads the real Claude Code.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { join, win32 } from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -551,7 +551,7 @@ test('the commands are login, logout, status, settings and trace', () => {
 });
 
 test('wrong arguments print the command\'s usage and return 2', async () => {
-  for (const [name, args] of [['claude-login', 'now'], ['claude-status', 'x'], ['claude-settings', 'web off'], ['claude-trace', 'all']] as const) {
+  for (const [name, args] of [['claude-login', 'now'], ['claude-status', 'x'], ['claude-settings', 'web off'], ['claude-trace', 'every'], ['claude-trace', 'all sessions']] as const) {
     const owner = fakeOwner();
     assert.equal(await runCommand(name, args, owner, scratch(), fakeDeps().deps), 2);
     const { args: usage, text } = COMMANDS[name];
@@ -650,6 +650,133 @@ test('Trace stays on in settings.json when another setting is changed in /claude
   assert.equal(await runCommand('claude-settings', '', fakeOwner([], [], [2, 1, 3, 1, 1, 0, 0, 0, 7]), paths, fakeDeps().deps), 0);
   assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: true, extraUsage: 'strict', webTools: false, contextWindow: '1m', trace: true, idleCompaction: '200k', apiCost: false });
   assert.equal(JSON.parse(readFileSync(join(paths.data, 'settings.json'), 'utf8')).trace, true, 'as saved on disk');
+});
+
+// ---- /claude-trace all: every session's trace together.
+
+const traceLine = (t: string, event: string, fields: Record<string, unknown> = {}) => JSON.stringify({ t, event, ...fields });
+const traceTurn = (t: string, fields: Record<string, unknown> = {}) => traceLine(t, 'turn', { model: 'claude-opus-5-5', tools: 2, ...fields });
+const traceEnd = (t: string, cacheRead: number, cacheWrite: number, fields: Record<string, unknown> = {}) =>
+  traceLine(t, 'turn-end', { cacheRead, cacheWrite, stopReason: 'stop', ms: 5, ...fields });
+/** A trace file of `name` with these lines, in the trace folder. */
+function writeTrace(paths: DataPaths, name: string, ...lines: string[]) {
+  mkdirSync(paths.traceDir, { recursive: true });
+  writeFileSync(join(paths.traceDir, name), `${lines.join('\n')}\n`);
+}
+/** A session that lost `lost` tokens to a break nothing explains. */
+const losing = (paths: DataPaths, name: string, lost: number) => writeTrace(paths, name,
+  traceTurn('2026-12-14T06:00:00.000Z'), traceEnd('2026-12-14T06:00:05.000Z', 0, lost),
+  traceTurn('2026-12-14T06:01:00.000Z'), traceEnd('2026-12-14T06:01:05.000Z', 0, lost));
+const RULE = 'Cache breaks (more than 10,000 tokens, and more than 25%, of what the call before had cached were not read): ';
+async function traceAll(paths: DataPaths, env: NodeJS.ProcessEnv = {}) {
+  const owner = fakeOwner();
+  const exit = await runCommand('claude-trace', 'all', owner, paths, { env }, 'a');
+  assert.deepEqual(owner.menus, [], 'nothing is asked');
+  return { exit, printed: owner.printed };
+}
+
+test('/claude-trace all merges every session\'s trace, each summarized on its own: totals, breaks by kind, failures, ends, cost, the latest plan and the sessions that lost most', async () => {
+  const paths = scratch();
+  writeTrace(paths, 'a.jsonl',
+    traceTurn('2026-12-10T10:00:00.000Z'), traceEnd('2026-12-10T10:00:05.000Z', 0, 100_000, { cost: 1.5, priced: true, fiveHourPercent: 40, weekPercent: 10 }),
+    traceTurn('2026-12-10T10:01:00.000Z'), traceEnd('2026-12-10T10:01:05.000Z', 20_000, 5_000),
+    traceLine('2026-12-10T10:02:00.000Z', 'compaction', { tokensBefore: 120_000, reason: 'manual' }),
+    traceTurn('2026-12-10T10:03:00.000Z'), traceEnd('2026-12-10T10:03:05.000Z', 0, 30_000),
+    traceTurn('2026-12-10T12:00:00.000Z'), traceEnd('2026-12-10T12:00:05.000Z', 0, 30_000),
+    traceLine('2026-12-10T12:00:06.000Z', 'tool-use', { emitted: 3, answered: 2, unmatched: 1, orphans: 0, refused: 2 }),
+    traceLine('2026-12-10T12:00:07.000Z', 'process-end', { process: 'aaaaaaaa', cause: 'idle-timeout' }));
+  writeTrace(paths, 'b.jsonl',
+    traceLine('2026-12-09T08:00:00.000Z', 'usage', { windows: [{ window: 'seven_day', percent: 90 }] }),
+    // The first call of this session: what the other one had cached is nothing to it.
+    traceTurn('2026-12-09T09:00:00.000Z'), traceEnd('2026-12-09T09:00:05.000Z', 0, 50_000, { priced: false }),
+    traceTurn('2026-12-09T09:01:00.000Z'), traceLine('2026-12-09T09:01:01.000Z', 'turn-end', { stopReason: 'error', reason: 'api-error', cacheRead: 0, cacheWrite: 0 }),
+    traceTurn('2026-12-09T09:02:00.000Z'), traceEnd('2026-12-09T09:02:05.000Z', 1_000, 60_000),
+    traceTurn('2026-12-09T09:03:00.000Z', { tools: 0, oneShot: true }), traceEnd('2026-12-09T09:03:05.000Z', 0, 9_000, { oneShot: true }),
+    traceLine('2026-12-09T09:04:00.000Z', 'extra-usage', { mode: 'ask', decision: 'accepted' }),
+    traceLine('2026-12-09T09:05:00.000Z', 'process-end', { process: 'bbbbbbbb', cause: 'Secret Text!' }),
+    traceLine('2026-12-09T09:05:01.000Z', 'process-end', { process: 'cccccccc', cause: 'idle-timeout' }),
+    traceLine('2026-12-12T07:00:00.000Z', 'usage', { windows: [{ window: 'five_hour', percent: 55 }] }),
+    traceLine('2026-12-12T07:00:00.000Z', 'truncated', { maxBytes: 5_242_880 }));
+  writeFileSync(join(paths.traceDir, 'notes.txt'), 'not a trace\n');
+  const { exit, printed } = await traceAll(paths);
+  assert.equal(exit, 0);
+  assert.deepEqual(printed, [[
+    `Claude trace of all sessions: ${paths.traceDir}`,
+    'Sessions: 2, 2026-12-09T08:00:00.000Z to 2026-12-12T07:00:00.000Z',
+    '1 trace was truncated: the file reached its size limit and later events were dropped.',
+    'Turns: 8',
+    'Cache: 21,000 tokens read, 284,000 written (read share 6.9%)',
+    'One-shot calls (no tools): 1, 9,000 tokens written, 0 read',
+    `${RULE}4, 184,000 tokens not read (1 after a compaction, 25,000 tokens; 1 expired by time, 30,000 tokens; 2 other, 129,000 tokens)`,
+    'Failed turns: 1 (api-error 1)',
+    'Process ends: idle-timeout 2, ? 1',
+    'Tool calls: 1 without a result, 2 refused',
+    'Extra Usage: 1 response billed (ask accepted 1)',
+    'API-equivalent cost: $1.5 over 1 turn (6 not priced)',
+    'Plan used at the last report: 5 hours 55%, week 10%',
+    'Sessions with the most tokens lost to other breaks:',
+    '  a.jsonl  4 turns, 1 break, 80,000 tokens',
+    '  b.jsonl  4 turns, 1 break, 49,000 tokens',
+  ].join('\n')]);
+});
+
+test('/claude-trace all leaves out the lines with nothing to say, and lists at most 10 sessions, the ones that lost most first', async () => {
+  const paths = scratch();
+  writeTrace(paths, 'quiet.jsonl', traceTurn('2026-12-14T06:00:00.000Z'), traceEnd('2026-12-14T06:00:05.000Z', 0, 500, { priced: true, cost: 0 }));
+  assert.deepEqual((await traceAll(paths)).printed, [[
+    `Claude trace of all sessions: ${paths.traceDir}`,
+    'Sessions: 1, 2026-12-14T06:00:00.000Z to 2026-12-14T06:00:05.000Z',
+    'Turns: 1',
+    'Cache: 0 tokens read, 500 written (read share 0.0%)',
+    `${RULE}none`,
+    'API-equivalent cost: $0 over 1 turn',
+  ].join('\n')]);
+  for (let i = 1; i <= 12; i++) losing(paths, `s${String(i).padStart(2, '0')}.jsonl`, 20_000 + i);
+  const [text] = (await traceAll(paths)).printed as [string];
+  assert.deepEqual(text.split('\nSessions with the most tokens lost to other breaks:\n')[1]!.split('\n'),
+    [12, 11, 10, 9, 8, 7, 6, 5, 4, 3].map((i) => `  s${String(i).padStart(2, '0')}.jsonl  2 turns, 1 break, ${(20_000 + i).toLocaleString('en-US')} tokens`));
+});
+
+test('/claude-trace all skips a file that disappeared, and counts and names one it cannot read while it summarizes the others', async () => {
+  const paths = scratch();
+  writeTrace(paths, 'good.jsonl', traceTurn('2026-12-14T06:00:00.000Z'), traceEnd('2026-12-14T06:00:05.000Z', 0, 500));
+  symlinkSync(join(paths.traceDir, 'nowhere'), join(paths.traceDir, 'gone.jsonl')); // listed, and not there to read
+  mkdirSync(join(paths.traceDir, 'bad.jsonl')); // reading a folder fails, whoever runs the test
+  const some = await traceAll(paths);
+  assert.equal(some.exit, 0);
+  const [text] = some.printed as [string];
+  assert.match(text, /\nSessions: 1, /);
+  assert.match(text, /\nTurns: 1\n/);
+  assert.match(text, /\n1 trace file could not be read and is not counted: bad\.jsonl \(EISDIR\)$/m);
+  assert.doesNotMatch(text, /gone\.jsonl/);
+  const none = scratch();
+  mkdirSync(join(none.traceDir, 'bad.jsonl'), { recursive: true });
+  const only = await traceAll(none);
+  assert.equal(only.exit, 1);
+  assert.deepEqual(only.printed, [`Claude trace of all sessions: ${none.traceDir}\n1 trace file could not be read and is not counted: bad.jsonl (EISDIR)`]);
+});
+
+test('/claude-trace all with no trace files says how to turn the trace on when it is off, and that there are no turns yet when it is on', async () => {
+  const paths = scratch();
+  const off = 'The trace is off, so nothing was recorded for any session. Turn on Trace in /claude-settings, or set PI_PROVIDER_CLAUDE_TRACE=1, and run a turn; then run /claude-trace all again.';
+  const on = (dir: string) => `The trace is on, but no session has turns yet (${dir}). Run a turn, then /claude-trace all again.`;
+  assert.deepEqual(await traceAll(paths), { exit: 0, printed: [off] });
+  assert.ok(!existsSync(paths.traceDir), 'reading writes nothing');
+  mkdirSync(paths.traceDir, { recursive: true });
+  assert.deepEqual(await traceAll(paths), { exit: 0, printed: [off] }, 'an empty folder is the same');
+  assert.deepEqual(await traceAll(paths, { PI_PROVIDER_CLAUDE_TRACE: '1' }), { exit: 0, printed: [on(paths.traceDir)] });
+  writeFileSync(join(paths.data, 'settings.json'), JSON.stringify({ trace: true }));
+  assert.deepEqual(await traceAll(paths), { exit: 0, printed: [on(paths.traceDir)] });
+});
+
+test('/claude-trace all says so when the trace folder itself cannot be read', async () => {
+  const paths = scratch();
+  mkdirSync(paths.data, { recursive: true });
+  writeFileSync(paths.traceDir, 'not a folder');
+  const { exit, printed } = await traceAll(paths);
+  assert.equal(exit, 1);
+  assert.equal(printed.length, 1);
+  assert.match(printed[0]!, new RegExp(`^Could not read the trace folder ${escapeRegExp(paths.traceDir)}: ENOTDIR`));
 });
 
 // ---- /claude-status shows the plan usage the extension knows (the usage source's snapshot).

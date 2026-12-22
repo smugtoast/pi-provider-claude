@@ -1,6 +1,7 @@
 // Reads a session's trace (see trace.ts) back for `/claude-trace`: turns, cache usage, new processes with their reasons,
-// cache breaks and process ends. Pure: it takes the file's text and gives text, and it only ever sees the metadata the
-// trace holds. Lines that are not events are ignored and counted.
+// cache breaks and process ends; and merges the summaries of every session for `/claude-trace all`. Pure: it takes the
+// file's text and gives text, and it only ever sees the metadata the trace holds. Lines that are not events are ignored
+// and counted.
 import { BILLING_WAIT_MS, PLATEAU_STREAK } from './provider/observe.ts';
 
 /**
@@ -90,6 +91,10 @@ export interface TraceSummary {
   cost: { total: number; pricedTurns: number; unpricedTurns: number };
   /** The latest percent used of the 5-hour and the weekly plan window that a turn's end carried (a window no turn had a figure for is absent). */
   plan: { fiveHourPercent?: number; weekPercent?: number };
+  /** The times (epoch milliseconds) of the reports `plan` took its figures from, to tell which session's are the latest. */
+  planAt: { fiveHourPercent?: number; weekPercent?: number };
+  /** The times of the first and the last event (epoch milliseconds); absent when no event had a time. */
+  period?: { first: number; last: number };
   /** The system-prompt reminders sent to warm or resumed processes: how many, their characters in all, and the largest. */
   reminders: { count: number; chars: number; largest?: { t: string; chars: number } };
   /** How long the new processes took from spawn to ready, for those that said (`readyMs`): the median, and the slowest. */
@@ -209,7 +214,7 @@ export function summarizeTrace(text: string): TraceSummary {
     processes: { timed: 0, medianAgeMs: 0, longestAgeMs: 0, sampled: 0, medianRssKb: 0, largestRssKb: 0 }, extraUsage: {},
     toolUse: { turns: 0, emitted: 0, answered: 0, unmatched: 0, orphans: 0, byId: 0, byArgs: 0, refused: 0 }, plateaus: [], endedBy: {}, externalEnds: [],
     binary: { lockWaits: 0, tookOver: 0, timedOut: 0, longestWaitMs: 0, usesRegistered: 0, recordsSwept: 0, foldersRemoved: 0 },
-    cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, reminders: { count: 0, chars: 0 }, starts: { count: 0, medianMs: 0 }, malformed: 0, truncated: false,
+    cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, planAt: {}, reminders: { count: 0, chars: 0 }, starts: { count: 0, medianMs: 0 }, malformed: 0, truncated: false,
   };
   const startTimes: number[] = [];
   const created: { t: string; process: string; turn: Turn }[] = [];
@@ -237,6 +242,9 @@ export function summarizeTrace(text: string): TraceSummary {
       continue;
     }
     const t = str(e.t);
+    const at = timeOf(t);
+    if (at !== undefined) summary.period = { first: Math.min(at, summary.period?.first ?? at), last: Math.max(at, summary.period?.last ?? at) };
+    const usePlan = (window: keyof TraceSummary['plan'], percent: number) => { summary.plan[window] = percent; summary.planAt[window] = at ?? 0; };
     switch (e.event) {
       case 'turn':
         summary.turns++;
@@ -286,7 +294,7 @@ export function summarizeTrace(text: string): TraceSummary {
         else if (e.priced === false || (typeof e.reason !== 'string' && e.priced === undefined)) summary.cost.unpricedTurns++;
         summary.cacheRead += read;
         summary.cacheWrite += written;
-        for (const key of ['fiveHourPercent', 'weekPercent'] as const) { const percent = counter(e[key]); if (percent !== undefined && percent >= 0) summary.plan[key] = percent; }
+        for (const key of ['fiveHourPercent', 'weekPercent'] as const) { const percent = counter(e[key]); if (percent !== undefined && percent >= 0) usePlan(key, percent); }
         // The phase times the turn recorded (whole milliseconds), and how its billing wait ended.
         for (const [key, field] of [['send', 'sendMs'], ['firstText', 'firstTextMs'], ['billing', 'billingMs'], ['settle', 'settleMs']] as const) {
           const ms = counter(e[field]);
@@ -346,8 +354,8 @@ export function summarizeTrace(text: string): TraceSummary {
             const percent = w && typeof w === 'object' ? counter((w as Record<string, unknown>).percent) : undefined;
             if (percent === undefined || percent < 0) continue;
             const window = (w as Record<string, unknown>).window;
-            if (window === 'five_hour') summary.plan.fiveHourPercent = percent;
-            else if (window === 'seven_day') summary.plan.weekPercent = percent;
+            if (window === 'five_hour') usePlan('fiveHourPercent', percent);
+            else if (window === 'seven_day') usePlan('weekPercent', percent);
           }
         }
         break;
@@ -491,8 +499,6 @@ function processLines(p: TraceSummary['processes']): string[] {
   ];
 }
 
-interface Tally { count: number; tokens: number }
-
 const TRUNCATED_WHY = 'the file reached its size limit and later events were dropped.';
 const BREAK_RULE = `Cache breaks (more than ${count(BREAK_MIN_TOKENS)} tokens, and more than ${BREAK_MIN_SHARE * 100}%, of what the call before had cached were not read): `;
 const tally = (breaks: CacheBreak[]): Tally => ({ count: breaks.length, tokens: breaks.reduce((n, b) => n + b.tokens, 0) });
@@ -563,4 +569,101 @@ export function formatTraceSummary(s: TraceSummary, file: string): string {
     ...(s.malformed ? [`${s.malformed} line${s.malformed === 1 ? '' : 's'} could not be read and ${s.malformed === 1 ? 'was' : 'were'} ignored.`] : []),
   ];
   return lines.join('\n');
+}
+
+/** How many sessions `/claude-trace all` names, the ones that lost the most first. */
+const WORST_SESSIONS = 10;
+
+interface Tally { count: number; tokens: number }
+
+/**
+ * Every session's summary merged, for `/claude-trace all`. Each file is summarized on its own, so a break never compares two
+ * sessions, and only counts are kept of it. The call times are left out: the median of all cannot be had from each file's.
+ */
+export interface AllSessions {
+  sessions: number;
+  period?: { first: number; last: number };
+  truncated: number;
+  turns: number;
+  cacheRead: number;
+  cacheWrite: number;
+  oneShot: TraceSummary['oneShot'];
+  breaks: { compacted: Tally; expired: Tally; other: Tally };
+  errors: Record<string, number>;
+  ends: Record<string, number>;
+  unmatched: number;
+  refused: number;
+  extraUsage: Record<string, number>;
+  cost: TraceSummary['cost'];
+  plan: TraceSummary['plan'];
+  planAt: TraceSummary['planAt'];
+  /** The sessions with breaks that neither a compaction nor time explains. */
+  worst: { name: string; turns: number; breaks: number; tokens: number }[];
+}
+
+export function noSessions(): AllSessions {
+  const none = () => ({ count: 0, tokens: 0 });
+  return {
+    sessions: 0, truncated: 0, turns: 0, cacheRead: 0, cacheWrite: 0, oneShot: { calls: 0, cacheRead: 0, cacheWrite: 0 },
+    breaks: { compacted: none(), expired: none(), other: none() }, errors: {}, ends: {}, unmatched: 0, refused: 0, extraUsage: {},
+    cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, planAt: {}, worst: [],
+  };
+}
+
+/** Adds the summary of the trace file `name` to `all`. */
+export function addSession(all: AllSessions, name: string, s: TraceSummary): void {
+  const add = (into: Record<string, number>, key: string, n: number) => { into[key] = (into[key] ?? 0) + n; };
+  all.sessions++;
+  if (s.period) all.period = { first: Math.min(s.period.first, all.period?.first ?? s.period.first), last: Math.max(s.period.last, all.period?.last ?? s.period.last) };
+  if (s.truncated) all.truncated++;
+  all.turns += s.turns;
+  all.cacheRead += s.cacheRead;
+  all.cacheWrite += s.cacheWrite;
+  for (const key of ['calls', 'cacheRead', 'cacheWrite'] as const) all.oneShot[key] += s.oneShot[key];
+  const kinds = byKind(s.breaks);
+  for (const key of ['compacted', 'expired', 'other'] as const) { all.breaks[key].count += kinds[key].count; all.breaks[key].tokens += kinds[key].tokens; }
+  if (kinds.other.count) all.worst.push({ name, turns: s.turns, breaks: kinds.other.count, tokens: kinds.other.tokens });
+  for (const [reason, n] of Object.entries(s.errors)) add(all.errors, reason, n);
+  // A cause is whatever word the file holds: only an enumerated one is shown.
+  for (const [cause, n] of Object.entries(s.ends)) add(all.ends, WORD.test(cause) ? cause : '?', n);
+  all.unmatched += s.toolUse.unmatched;
+  all.refused += s.toolUse.refused;
+  for (const [how, n] of Object.entries(s.extraUsage)) add(all.extraUsage, how, n);
+  for (const key of ['total', 'pricedTurns', 'unpricedTurns'] as const) all.cost[key] += s.cost[key];
+  for (const window of ['fiveHourPercent', 'weekPercent'] as const) {
+    const percent = s.plan[window], at = s.planAt[window] ?? 0;
+    if (percent !== undefined && (all.planAt[window] === undefined || at >= all.planAt[window])) { all.plan[window] = percent; all.planAt[window] = at; }
+  }
+}
+
+/** The text of `/claude-trace all`; `dir` is the trace folder, `unread` the files that could not be read, each with why. */
+export function formatAllSessions(all: AllSessions, dir: string, unread: string[]): string {
+  const unreadLines = unread.length ? [`${plural(unread.length, 'trace file')} could not be read and ${unread.length === 1 ? 'is' : 'are'} not counted: ` +
+    `${unread.slice(0, LISTED).join(', ')}${unread.length > LISTED ? `, and ${unread.length - LISTED} more` : ''}`] : [];
+  const title = `Claude trace of all sessions: ${dir}`;
+  if (!all.sessions) return [title, ...unreadLines].join('\n');
+  const { compacted, expired, other } = all.breaks;
+  const breaks = compacted.count + expired.count + other.count;
+  const cached = all.cacheRead + all.cacheWrite;
+  const errors = Object.values(all.errors).reduce((a, b) => a + b, 0);
+  const worst = [...all.worst].sort((a, b) => b.tokens - a.tokens || (a.name < b.name ? -1 : 1)).slice(0, WORST_SESSIONS);
+  return [
+    title,
+    `Sessions: ${all.sessions}${all.period ? `, ${new Date(all.period.first).toISOString()} to ${new Date(all.period.last).toISOString()}` : ''}`,
+    ...(all.truncated ? [`${plural(all.truncated, 'trace')} ${all.truncated === 1 ? 'was' : 'were'} truncated: ${TRUNCATED_WHY}`] : []),
+    `Turns: ${all.turns}`,
+    `Cache: ${count(all.cacheRead)} tokens read, ${count(all.cacheWrite)} written${cached ? ` (read share ${(all.cacheRead / cached * 100).toFixed(1)}%)` : ''}`,
+    ...oneShotLines(all.oneShot),
+    BREAK_RULE + (breaks ? `${breaks}, ${count(compacted.tokens + expired.tokens + other.tokens)} tokens not read ` +
+      `(${[...kindText('after a compaction', compacted), ...kindText('expired by time', expired), ...kindText('other', other)].join('; ')})` : 'none'),
+    ...(errors ? [`Failed turns: ${errors} (${reasonCounts(all.errors)})`] : []),
+    ...(Object.keys(all.ends).length ? [`Process ends: ${reasonCounts(all.ends)}`] : []),
+    ...(all.unmatched || all.refused ? [`Tool calls: ${all.unmatched} without a result, ${all.refused} refused`] : []),
+    ...extraUsageLines(all.extraUsage),
+    ...costLines(all.cost),
+    ...planLines(all.plan),
+    ...unreadLines,
+    ...(worst.length ? ['Sessions with the most tokens lost to other breaks:',
+      ...worst.map((w) => `  ${w.name}  ${plural(w.turns, 'turn')}, ${plural(w.breaks, 'break')}, ${count(w.tokens)} tokens`)] : []),
+  ].join('\n');
 }
