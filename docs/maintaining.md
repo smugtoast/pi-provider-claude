@@ -17,7 +17,7 @@ The default `GITHUB_TOKEN` cannot start CI on a pull request it opens, so the wo
 
 1. Create a private GitHub App with the repository permissions Contents and Pull requests set to Read and write, and install it only on this repository. Nothing else: the [pi updates](#pi-updates) need no extra permission.
 2. Add the App's ID as the repository variable `CLAUDE_CODE_UPDATE_APP_ID` and a private key of the App as the repository secret `CLAUDE_CODE_UPDATE_APP_KEY`.
-3. In the repository settings, allow auto-merge, and add a ruleset on `main` that requires the `ci` checks (every job of `.github/workflows/ci.yml` except `coverage`; not the ones of `macos.yml`) and blocks force pushes and deletion.
+3. In the repository settings, allow auto-merge, and add a ruleset on `main` that requires the `ci` checks (every job of `.github/workflows/ci.yml` except `coverage` and `bun`; not the ones of `macos.yml`) and blocks force pushes and deletion.
 
 Without the variable and the secret, or without that ruleset on `main` (the run reads `repos/<repo>/rules/branches/main` and needs a required status checks rule in it, because auto-merge merges at once when `main` requires no checks), a verified pin fails the run with a message saying so, and opens an issue; the workflow never falls back to the default token or to a push to `main`, and never merges without required checks.
 
@@ -64,6 +64,8 @@ The workflow has no secret and never writes to the repository: it can only read 
 `GENTLE_SHELL_DIR=<an installed gentle-pi> node --test test/gentle-shell/*.test.ts` runs the [contract tests with Gentle Shell](#gentle-shell-updates) (skipped without it; CI runs them in the `gentle-shell` job).
 
 macOS has its own workflow, `macos.yml`: one job per system runs the typecheck, the tests and the smoke test. `main` does not require it, because GitHub often has no free macOS arm64 runner and cancels the job after 15 minutes or more. A failed `macos` run stops neither a merge nor the auto-merge of the update workflows, so look at the latest one on `main` before a release.
+
+The `bun` job (not a required check) runs the suite on Bun and the extension in the newest standalone pi, whose executable is built with Bun; pi from npm and Gentle Shell run on Node, which stays the runtime the extension is developed for. To run them: `bun test --parallel --timeout 120000 test`, and `PI_BIN=<a standalone pi> node --test test/e2e/pi.test.ts`. The Bun version is pinned by hand in the job.
 
 CI also lints the workflows themselves (the `lint` job: actionlint and zizmor, with every action pinned by SHA), and Dependabot proposes one weekly pull request that updates those pins. Every `npm ci` and `npm install` in CI runs with `--ignore-scripts` (no dependency needs an install script), and the setup action and the release `verify` job run `npm audit signatures`, which checks the registry signatures and provenance of what `npm ci` installed. A few versions are pinned by hand because Dependabot cannot see them: npm (`npm@12.2.3` in the workflows and the setup action's default), actionlint (its version and sha256 in the `lint` job) and zizmor (`version:` in the `lint` job, written once). `test/ci.test.ts` fails when the copies of the npm version or of the actionlint version disagree; bump all of them by hand. GitHub code scanning (CodeQL, default setup) analyses the TypeScript and the workflows. The `coverage` job (not a required check) runs the suite once more with coverage on and writes the coverage of every file and the 15 slowest tests into the run's summary.
 

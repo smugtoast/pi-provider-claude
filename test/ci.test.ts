@@ -55,7 +55,7 @@ test('macOS runs in its own workflow, so a Mac runner GitHub cannot provide neve
 test('every job checks out first without keeping credentials, and sets up through the composite action, never setup-node itself', () => {
   assert.doesNotMatch(ci, /actions\/setup-node/);
   assert.doesNotMatch(ci, /npm install -g/);
-  const jobs = ['test', 'node-floor', 'pi', 'conformance', 'smoke', 'gentle-shell'].map((id) => [id, job(id)] as const);
+  const jobs = ['test', 'node-floor', 'pi', 'bun', 'conformance', 'smoke', 'gentle-shell'].map((id) => [id, job(id)] as const);
   for (const [id, text] of [...jobs, ['macos', job('macos', macos)] as const]) {
     assert.match(text, /steps:\n      - uses: actions\/checkout@[0-9a-f]{40} # v\d+\.\d+\.\d+\n        with:\n          persist-credentials: false\n      - uses: \.\/\.github\/actions\/setup/, id);
   }
@@ -71,6 +71,15 @@ test('the Node floor job runs the typecheck and the tests on the oldest Node `en
   assert.match(text, /run: npm test \| node test\/fixtures\/require-tests\.mjs\n/);
   // The `test` job's Node is a major above the floor, so the floor is a different run.
   assert.doesNotMatch(floor, /^24\./);
+});
+
+test('the bun job runs the suite on a pinned Bun and the extension in the newest standalone pi, whose archive it checks', () => {
+  const text = job('bun');
+  assert.match(text, /run: npm install --no-save --ignore-scripts [^\n]*"@oven\/bun-linux-x64@\d+\.\d+\.\d+"/);
+  assert.match(text, /PI_PROVIDER_CLAUDE_REQUIRE_GPG: '1'\n        run: [^\n]*\/bin\/bun" test --parallel --timeout 120000 test'\n/);
+  assert.match(text, /jq -r '\.newest \/\/ empty' \.github\/pi-versions\.json/);
+  assert.match(text, /sha256sum --check --strict\n(?:.*\n)*?.*tar -xzf/, 'checked before it is unpacked');
+  assert.match(text, /run: PI_BIN="[^"\n]+" node --test test\/e2e\/pi\.test\.ts\n/);
 });
 
 test('the gpg tests must run, not skip, on the Linux jobs', () => {
