@@ -10,13 +10,15 @@ import { signedIn, signInExpired, signInState } from './account.ts';
 import { installSource } from './channel.ts';
 import { binaryPath, DownloadDeclined, ensureBinary as nodeEnsureBinary, experimentalNote, previousBinary } from './binary.ts';
 import { CLAUDE_CODE_VERSION, claudeEnv, type DataPaths } from './env.ts';
+import { claudeModels, effortsOf, readLearnedModels } from './models.ts';
 import { killTree } from './process-tree.ts';
 import { markLoggedOut } from './provider/context.ts';
 import { addSession, formatAllSessions, formatTraceSummary, noSessions, summarizeTrace } from './trace-summary.ts';
 import { TRACE_ENV, traceFileName } from './trace.ts';
 import { usageText } from './status.ts';
 import { USAGE_FILE, type ProviderUsage } from './usage.ts';
-import { CONTEXT_WINDOWS, EXTRA_USAGE_MODES, IDLE_COMPACTIONS, readClaudeSettings, writeClaudeSettings, type ClaudeSettings, type ContextWindow, type ExtraUsageMode, type IdleCompaction } from './settings.ts';
+import { CONTEXT_WINDOWS, EXTRA_USAGE_MODES, IDLE_COMPACTIONS, readClaudeSettings, writeClaudeSettings, type ClaudeSettings, type ContextWindow, type ExtraUsageMode, type IdleCompaction, type WebRun } from './settings.ts';
+import { WEB_MODEL } from './web/web.ts';
 
 export interface Owner {
   print(text: string): Promise<void>;
@@ -60,13 +62,13 @@ export const COMMANDS = {
   'claude-login': { args: '', text: 'Download the pinned Claude Code (asks first) and sign in to your Claude subscription (when already signed in, it asks first)' },
   'claude-logout': { args: '', text: 'Sign out and forget the Claude Code login' },
   'claude-status': { args: '', text: 'Show Claude Code\'s version, whether you are signed in, the plan usage, the settings and where this plugin was installed from' },
-  'claude-settings': { args: '', text: 'Choose the settings: Claude Code context, Extra Usage, the web tools, the context window, the trace, idle compaction and the API-equivalent cost' },
+  'claude-settings': { args: '', text: 'Choose the settings: Claude Code context, Extra Usage, the web tools (and their model and effort), the context window, the trace, idle compaction and the API-equivalent cost' },
   'claude-trace': { args: '[all]', text: 'Summarize this pi session\'s trace: turns, cache usage, new processes (why there was no warm one, and how long they took to start) and cache breaks with their reasons, call and phase times, one-shot calls, process age and memory, Extra Usage, system-prompt reminders, failed turns by cause, tool calls answered, cache plateaus, plan usage and cost. With all: every session\'s trace together, and the sessions that lost most to cache breaks (needs Trace on in /claude-settings)' },
 } as const;
 export type CommandName = keyof typeof COMMANDS;
 
 const WEB_TOOLS = {
-  on: 'on (the model sees claude_web_search and claude_web_fetch; each call is a Haiku turn on your plan)',
+  on: 'on (the model sees claude_web_search and claude_web_fetch; each call is a turn on your plan)',
   off: 'off (the model does not see claude_web_search or claude_web_fetch)',
 };
 
@@ -115,10 +117,19 @@ const WINDOW_LABEL: Record<ContextWindow, string> = { '400k': '400K', '1m': '1M'
 const ALLOW_SESSION = 'allow-session (accept Extra Usage for this pi session only; the mode is kept)';
 const DONE = 'Done';
 
+const DEFAULT_EFFORT = 'default (no effort is sent: Claude Code\'s own for the model)';
+/** The models the web tools can run on: those offered to pi, the ones learned from Claude Code among them. */
+const webModels = (paths: DataPaths) => claudeModels(0, readLearnedModels(paths.data));
+/** "Claude Haiku 5.5, default effort": what a web tool runs on. */
+const webRunLabel = (paths: DataPaths, run: WebRun = { model: WEB_MODEL }) =>
+  `${webModels(paths).find((m) => m.id === run.model)?.name ?? run.model}, ${run.effort ?? 'default'} effort`;
+
 /** The settings, one per line, as `/claude-status` and `/claude-settings` show them. */
-function settingsText(settings: ClaudeSettings): string {
+function settingsText(paths: DataPaths): string {
+  const settings = readClaudeSettings(paths.data);
   return `Claude Code context: ${settings.claudeCodeContext ? CONTEXT.on : CONTEXT.off}\nExtra usage: ${EXTRA_USAGE[settings.extraUsage]}\n` +
-    `Web tools: ${settings.webTools ? WEB_TOOLS.on : WEB_TOOLS.off}\nContext window: ${CONTEXT_WINDOW[settings.contextWindow]}\n` +
+    `Web tools: ${settings.webTools ? WEB_TOOLS.on : WEB_TOOLS.off}\n` +
+    `Web search: ${webRunLabel(paths, settings.webSearch)}\nWeb fetch: ${webRunLabel(paths, settings.webFetch)}\nContext window: ${CONTEXT_WINDOW[settings.contextWindow]}\n` +
     `Trace: ${settings.trace ? TRACE.on : TRACE.off}\nIdle compaction: ${IDLE_COMPACTION[settings.idleCompaction ?? '200k']}\n` +
     `API-equivalent cost: ${settings.apiCost ? API_COST.on : API_COST.off}`;
 }
@@ -290,7 +301,7 @@ function usage(name: CommandName): string {
  */
 async function settingsMenu(owner: Owner, paths: DataPaths, out: ReturnType<typeof speaker>, deps: CommandDeps, session?: string): Promise<number> {
   if (!owner.choose) {
-    out.say(`${settingsText(readClaudeSettings(paths.data))}\nRun /claude-settings in pi's interactive UI to change them.`);
+    out.say(`${settingsText(paths)}\nRun /claude-settings in pi's interactive UI to change them.`);
     return 0;
   }
   // What was printed is shown before the next question.
@@ -331,8 +342,28 @@ async function settingsMenu(owner: Owner, paths: DataPaths, out: ReturnType<type
       deps.extraUsageChanged?.(mode !== current.extraUsage);
       out.say(`Extra usage: ${EXTRA_USAGE[mode]}; it applies from the next Claude turn.`);
     } else if (picked === 2) {
-      const value = await choose('Web tools', [WEB_TOOLS.on, WEB_TOOLS.off]);
+      const searchRun = `Web search model and effort: ${webRunLabel(paths, current.webSearch)}`;
+      const fetchRun = `Web fetch model and effort: ${webRunLabel(paths, current.webFetch)}`;
+      const value = await choose('Web tools', [WEB_TOOLS.on, WEB_TOOLS.off, searchRun, fetchRun]);
       if (value === null) continue;
+      if (value === searchRun || value === fetchRun) {
+        const [name, key] = value === searchRun ? ['Web search', 'webSearch'] as const : ['Web fetch', 'webFetch'] as const;
+        const models = webModels(paths);
+        const names = models.map((m) => (m.id === WEB_MODEL ? `${m.name} (default)` : m.name));
+        const pickedModel = await choose(`${name} model`, names);
+        if (pickedModel === null) continue;
+        const model = models[names.indexOf(pickedModel)]!;
+        const efforts = effortsOf(model);
+        // A model that takes no effort is not asked about: none is sent for it.
+        const pickedEffort = efforts.length ? await choose(`${name} effort (${model.name})`, [DEFAULT_EFFORT, ...efforts]) : DEFAULT_EFFORT;
+        if (pickedEffort === null) continue;
+        const effort = efforts.find((e) => e === pickedEffort);
+        const run: WebRun = { model: model.id, ...(effort ? { effort } : {}) };
+        // The default is saved as no setting, so it follows the extension's default model.
+        await save(paths, { [key]: model.id === WEB_MODEL && !effort ? undefined : run });
+        out.say(`${name}: ${webRunLabel(paths, run)}; it applies from the next call.`);
+        continue;
+      }
       const on = value === WEB_TOOLS.on;
       await save(paths, { webTools: on });
       deps.webToolsChanged?.(on);
@@ -448,7 +479,7 @@ export async function runCommand(name: CommandName, argText: string, owner: Owne
     const signIn = signInState(paths, { platform });
     const signed = signIn === true ? 'yes' : signIn === 'unknown' && platform === 'darwin' ? 'unknown (macOS keeps the sign-in in the Keychain, which is not read here; Claude Code reports it when a turn needs it)' : 'no';
     out.say(`Claude Code ${CLAUDE_CODE_VERSION}: ${state}\n${experimental ? `${experimental}\n` : ''}Signed in: ${signed}\n` +
-      `${usage ? `${usageText(usage)}\n` : ''}${settingsText(readClaudeSettings(paths.data))}\nPlugin: ${installSource(deps.packageRoot)}\nData: ${paths.data}`);
+      `${usage ? `${usageText(usage)}\n` : ''}${settingsText(paths)}\nPlugin: ${installSource(deps.packageRoot)}\nData: ${paths.data}`);
     exit = 0;
   } else if (name === 'claude-settings' && args.length === 0) {
     exit = await settingsMenu(owner, paths, out, deps, session);

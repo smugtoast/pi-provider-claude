@@ -314,11 +314,11 @@ test('the web tools say what they use and take a query, or a URL and an optional
   const search = pi.tools.get('claude_web_search');
   const fetch = pi.tools.get('claude_web_fetch');
   assert.match(search.description, /Claude Code's WebSearch/);
-  assert.match(search.description, /one Haiku turn on your plan per call/);
+  assert.match(search.description, /one turn on your plan per call/);
   assert.match(search.description, /up to 8 results/i);
   assert.match(search.description, /claude_web_fetch/, 'a result is read with the fetch tool');
   assert.match(fetch.description, /Claude Code's WebFetch/);
-  assert.match(fetch.description, /one Haiku turn on your plan per call/);
+  assert.match(fetch.description, /one turn on your plan per call/);
   assert.match(fetch.description, /untrusted/, 'a page is data, not instructions');
   assert.match(fetch.description, /24 KB.*narrower question/, 'the model knows the answer is cut, and what to do');
   assert.match(fetch.description, /without a question|no question|omit/i, 'the model knows the question is optional');
@@ -352,6 +352,23 @@ test('claude_web_search answers the results as a list, with the results in detai
   assert.equal(seen.argv[seen.argv.indexOf('--model') + 1], 'claude-haiku-5-5');
   assert.equal(seen.argv[seen.argv.indexOf('--tools') + 1], 'WebSearch');
   assert.equal(seen.input, 'Search the web once for: node lts');
+});
+
+test('each web tool runs on the model and effort of its own setting, read at the call, and is priced at that model', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  const fake = installWeb(paths, 'search-results');
+  const pi = load(paths);
+  const flags = () => { const { argv } = fake.record(); return ['--model', '--effort'].map((f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : undefined)); };
+  await pi.callTool('claude_web_search', { query: 'q' });
+  assert.deepEqual(flags(), ['claude-haiku-5-5', undefined], 'the default sends no effort');
+  writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true, webSearch: { model: 'claude-sonnet-5-6', effort: 'high' }, webFetch: { model: 'claude-opus-5-6', effort: 'low' } });
+  const out = await pi.callTool('claude_web_search', { query: 'q' });
+  assert.deepEqual(flags(), ['claude-sonnet-5-6', 'high']);
+  assert.ok(Math.abs(out.usage.cost.input - 100 * PRICES['claude-sonnet-5-6']!.input / 1e6) < 1e-12);
+  const fetched = installWeb(paths, 'fetched');
+  await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' });
+  const { argv } = fetched.record();
+  assert.deepEqual([argv[argv.indexOf('--model') + 1], argv[argv.indexOf('--effort') + 1]], ['claude-opus-5-6', 'low']);
 });
 
 test('claude_web_fetch answers the page text from WebFetch', async () => {

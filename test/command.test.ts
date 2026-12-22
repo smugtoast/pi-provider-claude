@@ -12,6 +12,7 @@ import { installSource } from '../src/channel.ts';
 import { COMMANDS, printable, runCommand, SIGN_IN_AGAIN } from '../src/command.ts';
 import { CLAUDE_CODE_VERSION, dataPaths, type DataPaths } from '../src/env.ts';
 import { loggedOutSince } from '../src/provider/context.ts';
+import { claudeModels, writeLearnedModels } from '../src/models.ts';
 import { readClaudeSettings } from '../src/settings.ts';
 import { openTrace, traceFileName } from '../src/trace.ts';
 import { fakeClaudeSource, fakePackage, fakeWindowsSource } from './fixtures/tarball.ts';
@@ -340,7 +341,7 @@ test('status shows the version, the sign-in, the settings (defaults: context off
   signIn(paths);
   assert.equal(await runCommand('claude-status', '', owner, paths, fake.deps), 0);
   const settings = "Claude Code context: off (pi's system prompt replaces Claude Code's)\nExtra usage: ask (you are warned and asked; a yes holds for that pi session only)\n" +
-    "Web tools: on (the model sees claude_web_search and claude_web_fetch; each call is a Haiku turn on your plan)\n" +
+    "Web tools: on (the model sees claude_web_search and claude_web_fetch; each call is a turn on your plan)\nWeb search: Claude Haiku 5.5, default effort\nWeb fetch: Claude Haiku 5.5, default effort\n" +
     "Context window: 400K (pi compacts the conversation near 400K tokens, Claude Code's default)\nTrace: off (nothing is recorded)\nIdle compaction: " + "200K (default: after about 50 minutes idle, a conversation over 200K tokens is summarized before its prompt cache expires)\n" +
     "API-equivalent cost: off (default: a turn shows no cost, as your subscription is billed by plan, not per token)";
   assert.deepEqual(owner.printed, [
@@ -358,7 +359,8 @@ const STRICT = 'strict (a turn billed to Extra Usage is stopped, never let throu
 const ASK = 'ask (you are warned and asked; a yes holds for that pi session only)';
 const ALLOW = 'allow (a turn billed to Extra Usage goes on, with a warning every time)';
 const ALLOW_SESSION = 'allow-session (accept Extra Usage for this pi session only; the mode is kept)';
-const WEB_ON = 'on (the model sees claude_web_search and claude_web_fetch; each call is a Haiku turn on your plan)';
+const WEB_ON = 'on (the model sees claude_web_search and claude_web_fetch; each call is a turn on your plan)';
+const WEB_RUNS = (search = 'Claude Haiku 5.5, default effort', fetch = 'Claude Haiku 5.5, default effort') => [`Web search model and effort: ${search}`, `Web fetch model and effort: ${fetch}`];
 const WEB_OFF = 'off (the model does not see claude_web_search or claude_web_fetch)';
 const WINDOW_400K = "400K (pi compacts the conversation near 400K tokens, Claude Code's default)";
 const WINDOW_1M = "1M (pi compacts the conversation near the models' full 1M tokens)";
@@ -458,7 +460,7 @@ test('settings: Web tools are switched at once without touching the other settin
   // extra usage → strict, web → off, web → on, Done.
   const owner = fakeOwner([], [], [1, 0, 2, 1, 2, 0, 7]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, deps), 0);
-  assert.deepEqual(owner.menus[3], ['Web tools', [WEB_ON, WEB_OFF]]);
+  assert.deepEqual(owner.menus[3], ['Web tools', [WEB_ON, WEB_OFF, ...WEB_RUNS()]]);
   assert.deepEqual(owner.menus[4], menu('off', 'strict', 'off'));
   assert.deepEqual(changes, [false, true]);
   assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, extraUsage: 'strict', webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
@@ -536,13 +538,46 @@ test('settings: API-equivalent cost is off by default, switched on and off and s
   assert.match(API_COST_ON, /an estimate of what the API would charge, not what your subscription bills/);
 });
 
+test('settings: the web search and the web fetch each take their own model and effort, and Haiku at its default effort is the default', async () => {
+  const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
+  const models = claudeModels(1_000_000).map((m) => (m.id === 'claude-haiku-5-5' ? `${m.name} (default)` : m.name));
+  const sonnet = models.indexOf('Claude Sonnet 5.6'), fable = models.indexOf('Claude Fable 5.2'), haiku = models.indexOf('Claude Haiku 5.5 (default)');
+  const efforts = ["default (no effort is sent: Claude Code's own for the model)", 'low', 'medium', 'high', 'xhigh', 'max'];
+  // search → Sonnet 5.6 at high; fetch → Fable 5.2 at default; then a cancel at each step; search → Haiku at default; Done.
+  const owner = fakeOwner([], [], [2, 2, sonnet, 3, 2, 3, fable, 0, 2, 2, null, 2, 3, haiku, null, 2, 2, haiku, 0, 7]);
+  const web = () => { const { webSearch, webFetch } = readClaudeSettings(paths.data); return { webSearch, webFetch }; };
+  const seen: unknown[] = [];
+  const choose = owner.choose;
+  owner.choose = (title, options) => { if (title === 'Claude settings') seen.push(web()); return choose(title, options); };
+  assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
+  assert.deepEqual(owner.menus.slice(1, 4), [['Web tools', [WEB_ON, WEB_OFF, ...WEB_RUNS()]], ['Web search model', models], ['Web search effort (Claude Sonnet 5.6)', efforts]]);
+  assert.deepEqual(owner.menus.slice(5, 8).map(([title]) => title), ['Web tools', 'Web fetch model', 'Web fetch effort (Claude Fable 5.2)']);
+  assert.deepEqual(owner.menus[5]![1].slice(2), WEB_RUNS('Claude Sonnet 5.6, high effort'));
+  const search = { model: 'claude-sonnet-5-6', effort: 'high' }, fetch = { model: 'claude-fable-5-2' };
+  const both = { webSearch: search, webFetch: fetch };
+  assert.deepEqual(seen, [{ webSearch: undefined, webFetch: undefined }, { webSearch: search, webFetch: undefined }, both, both, both, { webSearch: undefined, webFetch: fetch }]);
+  assert.deepEqual(owner.printed, ['Web search: Claude Sonnet 5.6, high effort; it applies from the next call.', 'Web fetch: Claude Fable 5.2, default effort; it applies from the next call.',
+    'Web search: Claude Haiku 5.5, default effort; it applies from the next call.']);
+});
+
+test('settings: a model that takes no effort is saved without asking for one', async () => {
+  const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
+  writeLearnedModels(paths.data, [{ value: 'x', resolvedModel: 'claude-nova-1', description: 'Nova 1 · x', supportedEffortLevels: [], supportsThinkingOff: false }]);
+  const nova = claudeModels(1_000_000).length;
+  const owner = fakeOwner([], [], [2, 3, nova, 7]);
+  assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
+  assert.deepEqual(owner.menus.map(([title]) => title), ['Claude settings', 'Web tools', 'Web fetch model', 'Claude settings']);
+  assert.deepEqual(readClaudeSettings(paths.data).webFetch, { model: 'claude-nova-1' });
+  assert.deepEqual(owner.printed, ['Web fetch: Claude Nova 1, default effort; it applies from the next call.']);
+});
+
 test('settings without a UI prints the settings and asks nothing', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   const { choose: _, ...owner } = fakeOwner();
   const printed = owner.printed;
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
   assert.deepEqual(printed, [
-    `Claude Code context: ${CONTEXT_OFF}\nExtra usage: ${ASK}\nWeb tools: ${WEB_ON}\nContext window: ${WINDOW_400K}\nTrace: ${TRACE_OFF}\nIdle compaction: ${IDLE_200K}\nAPI-equivalent cost: ${API_COST_OFF}\nRun /claude-settings in pi's interactive UI to change them.`,
+    `Claude Code context: ${CONTEXT_OFF}\nExtra usage: ${ASK}\nWeb tools: ${WEB_ON}\nWeb search: Claude Haiku 5.5, default effort\nWeb fetch: Claude Haiku 5.5, default effort\nContext window: ${WINDOW_400K}\nTrace: ${TRACE_OFF}\nIdle compaction: ${IDLE_200K}\nAPI-equivalent cost: ${API_COST_OFF}\nRun /claude-settings in pi's interactive UI to change them.`,
   ]);
 });
 

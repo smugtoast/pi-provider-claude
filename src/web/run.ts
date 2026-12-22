@@ -20,6 +20,8 @@ export interface ClaudeRun {
   prompt: string;
   system: string;
   model: string;
+  /** Claude Code's effort for the model; none is sent without it. */
+  effort?: string;
   /** Claude Code's own tools to allow, comma-separated; empty for none. */
   tools?: string;
   /** A tool the run must have called, or its answer is refused (an answer from memory is not a search). */
@@ -94,7 +96,7 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
     const tools = run.tools ?? '';
     const args = ['-p', '--output-format', 'stream-json', '--verbose', '--tools', tools, ...(tools ? ['--allowedTools', tools] : []),
       '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--no-chrome',
-      '--model', run.model, '--system-prompt', run.system];
+      '--model', run.model, ...(run.effort ? ['--effort', run.effort] : []), '--system-prompt', run.system];
     const env = claudeEnv(paths, {}, process.env, platform);
     if (!claudeCodeContext()) hideAccountEmail(paths.configDir);
     await mkdir(paths.tmpDir, { recursive: true, mode: 0o700 });

@@ -40,9 +40,10 @@ const NO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
  */
 export type ReportedModel = { value: string; resolvedModel: string; description: string; supportedEffortLevels: string[]; supportsThinkingOff: boolean };
 
-const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export const EFFORT_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+export type Effort = (typeof EFFORT_LEVELS)[number];
 /** A real Claude model id: `claude-opus-5-6`, `claude-sonnet-4-5-20250929`. An alias (`opus`) or a variant (`opus[1m]`) is not one. */
-const MODEL_ID = /^claude-[a-z0-9]+(?:-[a-z0-9]+)*$/;
+export const MODEL_ID = /^claude-[a-z0-9]+(?:-[a-z0-9]+)*$/;
 /** The most models read from a report or the cache, and the longest text kept of one: Claude Code names a handful. */
 const MAX_REPORTED = 50;
 const MAX_TEXT = 200;
@@ -165,5 +166,11 @@ export const claudeModels = (contextWindow: number, reported: readonly ReportedM
   contextWindow,
   maxTokens: 128_000,
 }));
+
+/** The efforts Claude Code takes for `model`: a level its map leaves out is offered up to `high`, as pi reads the map; none when it does not reason. */
+export const effortsOf = (model: Model<string>): Effort[] => !model.reasoning ? [] : EFFORT_LEVELS.filter((level) => {
+  const mapped = model.thinkingLevelMap?.[level];
+  return level === 'xhigh' || level === 'max' ? typeof mapped === 'string' : mapped !== null;
+});
 
 export const claudeModel = (id: string, contextWindow = 1_000_000, reported: readonly ReportedModel[] = []): Model<string> | undefined => claudeModels(contextWindow, reported).find((m) => m.id === id);

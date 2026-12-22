@@ -592,6 +592,12 @@ test('a web search runs Claude Code\'s WebSearch and its results come back', asy
   assert.equal(first.model, 'claude-haiku-5-5');
   assert.deepEqual((first.tools ?? []).map((t: any) => t.name), ['WebSearch'], 'the search run sees tools besides WebSearch');
   assert.ok(!since(from).some((r) => JSON.stringify(r.body).includes(EMAIL)), 'the search run sent the account email with Claude Code context off');
+  // The model and effort of the tool's setting reach the request.
+  const chosen = api.requests.length;
+  assert.deepEqual(await webRequests(claudeRunner(paths, async () => bin)).search('conformance', { model: 'claude-sonnet-5-6', effort: 'high' }), results);
+  const set = since(chosen)[0]!.body;
+  assert.equal(set.model, 'claude-sonnet-5-6');
+  assert.equal(set.output_config?.effort, 'high');
 });
 
 // Claude Code makes another request in the same turn without pi, recorded on the pinned binary. Either the API answers with an
