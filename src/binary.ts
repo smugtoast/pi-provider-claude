@@ -32,16 +32,16 @@ const run = promisify(execFile);
 const unzip = promisify(gunzip);
 
 /**
- * npm's `dist.integrity` of `@anthropic-ai/claude-code-<platform>@2.1.357`, a hash of the .tgz bytes, with the size of
+ * npm's `dist.integrity` of `@anthropic-ai/claude-code-<platform>@2.1.358`, a hash of the .tgz bytes, with the size of
  * that .tgz (the registry's Content-Range) and npm's `dist.unpackedSize`, which the owner sees before the download.
  */
 export const PINNED: Record<string, { integrity: string; bytes?: number; unpacked?: number }> = {
-  'linux-x64': { integrity: 'sha512-J15D4dJr5UXTR8/wfz6nZYPaxizPnRlVGAeWnGrAhjxUjOzpt8tLeK41AXpTbH5XkxzvdhqcpxskewfLPh9kwg==', bytes: 165_741_239, unpacked: 326_444_282 },
-  'linux-arm64': { integrity: 'sha512-nlk6ddY0na3Gk3u70eyLv/kJPeAUZ+eJqGSY377alL2zvZ+3yJbCriHhmQGgBD9QsiAgLjrAqYufE8Di++14pg==', bytes: 170_281_909, unpacked: 350_677_146 },
-  'darwin-arm64': { integrity: 'sha512-oiO8S5BKdb2Tg21ZLjBt03IaaZHLi0yjDXkEIbEjJ5nr2T5ZTy9YEQkiZFvYFvwMkZLmSs44T/YYfPveiep5Aw==', bytes: 160_555_552, unpacked: 339_727_473 },
-  'darwin-x64': { integrity: 'sha512-zRi1glWGlbMZnWpWQNP0TnSsX5UeVCPhHR6hgnUBpNYcPwCK4k9luNijjPjptmnjxHspi5Oe2qKb+byp803CSA==', bytes: 159_661_747, unpacked: 318_232_009 },
-  'win32-x64': { integrity: 'sha512-/Jf+46Z2miDNGQZzYuGNApikSv7ZmhOxAzMw2z102vpl7Sy7EyIG0AbV2ClhqY6zKRvdR5IbABqTHfih5ifYAg==', bytes: 168_631_271, unpacked: 328_507_609 },
-  'win32-arm64': { integrity: 'sha512-SnXP/dhFE+eYHAPtcJDmce8eTb301xMsZ4SksjHPm55WlO7BsYxYnD9+RUEOJvAnfI10zzU10FlDcdqQ48/tvA==', bytes: 169_736_488, unpacked: 348_871_393 },
+  'linux-x64': { integrity: 'sha512-hJzq7K+oWwLZAe6VlpCAvk2WE3ZQKybzSveBE3a+9VD5ICQHkoc+J5wu1aiabJuTafMImHES9i9CQYI6LfF1KA==', bytes: 165_747_343, unpacked: 326_460_666 },
+  'linux-arm64': { integrity: 'sha512-Ygp6cwBQruDgABJMGuNqU9vzBke06TY2XnS6TWr+7LgQfiKSBwqrrTFmKCICdVQRZIw1+Z8OToxAMqvUq+caEg==', bytes: 170_289_348, unpacked: 350_677_146 },
+  'darwin-arm64': { integrity: 'sha512-ygAGn2BPSlrr3kACiuPG5P3keIb4MEJaUFVWIdquH2Y+3cTrIwWKCowp1HqBfQi3UUS+q0YCMK0v3LqucM0Q2A==', bytes: 160_566_728, unpacked: 339_743_889 },
+  'darwin-x64': { integrity: 'sha512-4+KFh39Rxp5rUTftGUZS4abMb0rtfyhvRVd/6NWoktIBsE+lmfMMVMmGipq1NKS+oUIRRyvpqfkBM54PYA9quw==', bytes: 159_668_837, unpacked: 318_248_521 },
+  'win32-x64': { integrity: 'sha512-b9yS5gEnQTGbNsu3FIhbqlgQ9g7Yplc9VCZWuOHR2Y4Wc996iZ/u8+3BE8W2IkPGn0+iqnaX/7gQ+NZbL3OHGA==', bytes: 168_640_030, unpacked: 328_541_401 },
+  'win32-arm64': { integrity: 'sha512-+49l2YkBogKLJ8BRJD4VqlEIyvonG7vhBbvnN4OM09Pjd8XiIo3/aPL+nqFIJG4TW9Y18brgp6+AH8H4NNX0IQ==', bytes: 169_744_285, unpacked: 348_887_777 },
 };
 
 const MAX_BYTES = 400 * 1024 * 1024;
