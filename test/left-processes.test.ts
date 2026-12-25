@@ -29,9 +29,9 @@ function standIn(then: string) {
 }
 /** Ends what a failed test left, by the pids the stand-in recorded. */
 const cleanUp = (pids: number[]) => { for (const pid of pids) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } };
-/** The most it may take once pi is gone: the 10 s Claude Code is left to end by itself, the 2 s after SIGTERM, and a loaded machine. */
-const WORST_MS = 16_000;
-const gone = (pids: number[], within = WORST_MS) => until(() => pids.every((pid) => !isAlive(pid)), `processes ${pids.join(', ')} to be gone`, within);
+/** A process with no renewal of the sign-in under way is ended at once: this is that, on a loaded machine. */
+const AT_ONCE_MS = 2_000;
+const gone = (pids: number[], within = 10_000) => until(() => pids.every((pid) => !isAlive(pid)), `processes ${pids.join(', ')} to be gone`, within);
 const launch = (binary: string, root: string) =>
   new ClaudeProcess({ claudePath: binary, env: { PATH: process.env.PATH! }, model: 'm', systemPrompt: 'p', tools: [], cwd: root, runDir: root });
 const src = (path: string) => JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', path)).href);
@@ -43,24 +43,27 @@ function host(root: string, code: string): ChildProcess {
   return spawn(process.execPath, [file], { stdio: 'ignore' });
 }
 
-async function killedHostLeavesNothing(code: (binary: string, root: string) => string) {
-  const fake = standIn('exec sleep 300');
+async function killedHostLeavesNothing(code: (binary: string, root: string) => string, then = 'exec sleep 300', within = AT_ONCE_MS) {
+  const fake = standIn(then);
   const pi = host(fake.root, code(fake.binary, fake.root));
   let pids: number[] = [];
   try {
     pids = await fake.started();
     pi.kill('SIGKILL');
-    await gone(pids);
+    await gone(pids, within);
   } finally {
     pi.kill('SIGKILL');
     cleanUp(pids);
   }
 }
 
-test('pi killed outright: the conversation\'s Claude Code and what it started end too', () => killedHostLeavesNothing((binary, root) => `
+/** pi with one conversation's process, its Claude Code folder `config`. */
+const conversation = (binary: string, root: string, config = join(root, 'config')) => `
   import { ClaudeProcess } from ${src('provider/claude-process.ts')};
-  new ClaudeProcess({ claudePath: ${JSON.stringify(binary)}, env: { PATH: process.env.PATH }, model: 'm', systemPrompt: 'p', tools: [], cwd: ${JSON.stringify(root)}, runDir: ${JSON.stringify(root)} });
-`));
+  new ClaudeProcess({ claudePath: ${JSON.stringify(binary)}, env: { PATH: process.env.PATH, CLAUDE_CONFIG_DIR: ${JSON.stringify(config)} }, model: 'm', systemPrompt: 'p', tools: [], cwd: ${JSON.stringify(root)}, runDir: ${JSON.stringify(root)} });
+`;
+
+test('pi killed outright: the conversation\'s Claude Code and what it started end at once', () => killedHostLeavesNothing(conversation));
 
 test('pi killed outright: a web run\'s Claude Code and what it started end too', () => killedHostLeavesNothing((binary, root) => `
   import { claudeRunner } from ${src('web/run.ts')};
@@ -68,27 +71,37 @@ test('pi killed outright: a web run\'s Claude Code and what it started end too',
   claudeRunner(dataPaths(${JSON.stringify(join(root, 'data'))}), async () => ${JSON.stringify(binary)}, () => true)({ prompt: 'p', system: 's', model: 'm' }).catch(() => {});
 `));
 
-// With its input closed Claude Code finishes what it must, a renewal of the sign-in above all, and a renewal cut short can
-// lose the sign-in. The stand-in does that work once its input ends, and records that it finished it.
-for (const seconds of [2.5, 6]) {
-  test(`pi killed outright: work of ${seconds} s that Claude Code finishes once its input ends is not cut`, async () => {
+// With its input closed Claude Code goes on: it answers a waiting tool call by itself and asks the API again. So it is ended
+// at once, except while it renews the sign-in: a renewal cut short can lose the sign-in. As Claude Code 2.1.358 does, the
+// stand-in marks a renewal with a lock folder in its config folder and a file there that names its pid.
+/** Takes the lock as the process `holder`, then, once its input ends, renews for `seconds`, records it, and goes on. */
+const renews = (seconds: number, done: string, holder = '$$') => `lock="$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
+mkdir -p "$lock" && printf '{"pid":%s,"procStart":"1"}' ${holder} > "$lock.owner"
+cat >/dev/null
+sleep ${seconds} && echo ok > '${done}'
+rm -f "$lock.owner"; rmdir "$lock"
+exec sleep 300`;
+
+for (const seconds of [1, 2.5, 6]) {
+  test(`pi killed outright: a renewal of ${seconds} s under way is not cut, and Claude Code is ended as soon as it is over`, async () => {
     const done = join(scratch('ppc-renew-'), 'done');
-    const fake = standIn(`cat >/dev/null\nsleep ${seconds} && echo ok > '${done}'`);
-    const pi = host(fake.root, `
-      import { ClaudeProcess } from ${src('provider/claude-process.ts')};
-      new ClaudeProcess({ claudePath: ${JSON.stringify(fake.binary)}, env: { PATH: process.env.PATH }, model: 'm', systemPrompt: 'p', tools: [], cwd: ${JSON.stringify(fake.root)}, runDir: ${JSON.stringify(fake.root)} });
-    `);
-    let pids: number[] = [];
-    try {
-      pids = await fake.started();
-      pi.kill('SIGKILL');
-      // Claude Code ends by itself here, so what it left goes with it at once, well before the worst case.
-      await gone(pids, (seconds + 3.5) * 1000);
-      assert.equal(readFileSync(done, 'utf8'), 'ok\n');
-    } finally {
-      pi.kill('SIGKILL');
-      cleanUp(pids);
-    }
+    await killedHostLeavesNothing(conversation, renews(seconds, done), (seconds * 1000) + AT_ONCE_MS);
+    assert.equal(readFileSync(done, 'utf8'), 'ok\n');
+  });
+}
+
+test('pi killed outright: a renewal that does not end is waited for about 10 s, no longer', async () => {
+  const done = join(scratch('ppc-renew-'), 'done');
+  const started = Date.now();
+  await killedHostLeavesNothing(conversation, renews(300, done), 16_000);
+  assert.ok(Date.now() - started >= 9_000, 'it was waited for');
+});
+
+// Claude Code's own pid is never 1: the lock of another process, one left behind, or half a file is not its renewal.
+for (const [name, owner] of [['another process\'s', '1'], ['a half-written', "''"]] as const) {
+  test(`pi killed outright: ${name} renewal lock does not keep Claude Code alive`, async () => {
+    const done = join(scratch('ppc-renew-'), 'done');
+    await killedHostLeavesNothing(conversation, renews(300, done, owner));
   });
 }
 

@@ -29,24 +29,26 @@ export interface KillOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-/**
- * How long, in seconds, the program is left to end by itself once this process is gone and its input is closed. Claude Code
- * then finishes what it must, a renewal of the sign-in above all, which can be lost when cut: after SIGTERM it waits 2 s only.
- */
-const END_BY_ITSELF_SECONDS = 10;
+/** The longest a renewal of the sign-in is waited for once this process is gone, in twentieths of a second (10 s). */
+const RENEWAL_WAIT_TICKS = 200;
 
 /**
  * The watcher and the start of the program, for `/bin/sh -c` with the program as `$0`. The watcher is a background subshell
  * that waits for the end of fd 3, a pipe only this process holds the other end of, so it sees this process end however it ends
- * (`kill -9` too). It then looks once a second, for `END_BY_ITSELF_SECONDS`, whether the program is still there; one that
- * still is gets SIGTERM and 2 s. SIGKILL ends what is left. It only signals `0`, its own process group: no pid of another is
- * kept, and the group cannot be another's while the watcher is in it. `$$` is the program's pid (`exec` makes it take the
- * shell's place, with the same exit code and signal), which is only probed (signal 0); POSIX gives no new process a number
- * that a group still has, so it is the program or nothing.
+ * (`kill -9` too). The program's input closes then as well, and Claude Code goes on by itself (it answers a waiting tool call
+ * and asks the API again), so it is ended at once, except while it renews the sign-in: a renewal cut short can lose it, and
+ * after SIGTERM Claude Code waits 2 s only. It renews holding `.oauth_refresh.lock` in its config folder, beside a file that
+ * names the holder's pid (2.1.358, checked by the conformance tests); only its own lock counts, so another process's, one
+ * left behind or a half-written file end it at once too. It is waited for until that lock goes, `RENEWAL_WAIT_TICKS` at most.
+ * It only signals `0`, its own process group: no pid of another is kept, and the group cannot be another's while the watcher
+ * is in it. `$$` is the program's pid (`exec` makes it take the shell's place, with the same exit code and signal), which is
+ * only probed (signal 0).
  */
 const WATCHED = `(trap '' TERM HUP; read -r _ <&3
-n=0; while [ $n -lt ${END_BY_ITSELF_SECONDS} ] && kill -0 $$; do sleep 1; n=$((n+1)); done
-if kill -0 $$; then kill -s TERM 0; sleep 2; fi; kill -s KILL 0) </dev/null >/dev/null 2>&1 &
+lock="$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
+renewing() { o=; [ -d "$lock" ] && kill -0 $$ && read -r o < "$lock.owner"; case $o in *'"pid":'$$[,}]*) ;; *) return 1;; esac; }
+n=0; while [ $n -lt ${RENEWAL_WAIT_TICKS} ] && renewing; do sleep 0.05; n=$((n+1)); done
+if renewing; then kill -s TERM 0; sleep 2; fi; kill -s KILL 0) </dev/null >/dev/null 2>&1 &
 exec 3<&-; exec "$0" "$@"`;
 
 /**
