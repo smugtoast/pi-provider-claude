@@ -174,6 +174,8 @@ export interface ClaudeService {
    * message that calls a tool (its process, which waits for the result, is closed), an error, an empty or aborted answer.
    */
   continueConversation(session: string, text: string, options?: { model?: { provider: string; id: string }; signal?: AbortSignal }): Promise<Continuation>;
+  /** Ends the processes of `session` that wait for a tool of a run pi cancelled; `messages` are that run's, with the tools' results. */
+  cancelled(session: string, messages: readonly unknown[]): void;
   close(): Promise<void>;
 }
 
@@ -1246,8 +1248,24 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     return { text: answer, message };
   }
 
+  /**
+   * pi's run of `session` ended cancelled. A process still waiting for a tool's result can take nothing after that (pi's history
+   * then holds the aborted answer), so it ends now, not at the next prompt. It keeps its transcript, which the next one resumes.
+   * pi records the results of the tools it stopped and makes no further request, so this is the only word the service gets.
+   * Only the processes whose calls all have a result in the run are the run's: another conversation under the same session id
+   * waits for calls of its own. A run that failed while it was cancelled tells only its failure, one assistant message: then
+   * all that wait for a tool end, which costs another conversation at most a new process.
+   */
+  function cancelled(session: string, messages: readonly unknown[]) {
+    const run = messages as readonly { role?: string; toolCallId?: string }[];
+    const failed = run.length === 1 && run[0]!.role === 'assistant';
+    const answered = new Set(run.flatMap((m) => m.role === 'toolResult' ? [toolId(m.toolCallId!)] : []));
+    for (const p of pool) if (!p.busy && p.session === session && p.awaiting.length && (failed || p.awaiting.every((a) => answered.has(a.id)))) retire(p, 'abort');
+  }
+
   return {
     streamSimple,
+    cancelled,
     lastEnd: (session) => lastTurns.get(session)?.end,
     continueConversation,
     async close() {

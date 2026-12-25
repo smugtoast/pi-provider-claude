@@ -7,7 +7,7 @@
 // answered only when pi's own agent loop has run the tool, so the call waits as long as that takes. No extra process,
 // socket, proxy or secret.
 import { spawn, type ChildProcess } from 'node:child_process';
-import { killTree } from '../process-tree.ts';
+import { killTree, spawnWatched } from '../process-tree.ts';
 import { randomUUID } from 'node:crypto';
 import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
@@ -140,6 +140,8 @@ export class ClaudeProcess {
   private keeps = false;
   private platform: string;
   private starter: typeof spawn;
+  /** It leads a process group of its own, watched (see `spawnWatched`). */
+  private group: boolean;
   private configDir?: string;
   private mark: string;
   /** The mark of the session this process resumes, which was put back in Claude Code's folder for it (see `RECORD`). */
@@ -200,7 +202,7 @@ export class ClaudeProcess {
     this.platform = launch.platform ?? process.platform;
     this.starter = launch.spawn ?? spawn;
     // `windowsHide`: on Windows a console program started from one without a console would open a window of its own.
-    this.child = this.starter(launch.claudePath, args, { cwd: launch.cwd, env: launch.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+    ({ child: this.child, group: this.group } = spawnWatched(this.starter, launch.claudePath, args, { cwd: launch.cwd, env: launch.env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, this.platform));
     let stderr = '';
     this.child.stderr!.on('data', (d) => { stderr = (stderr + d).slice(-2000); });
     this.child.stdin!.on('error', () => { /* reported through the exit */ });
@@ -528,9 +530,10 @@ export class ClaudeProcess {
     if (!this.closed) this.end();
   }
 
-  /** Ends the process, and on Windows what it started, which `child.kill()` leaves running. */
+  /** Ends the process and what it started. */
   private end() {
-    killTree(this.child, { platform: this.platform, spawn: this.starter });
+    // A group that already exited was ended then, and its number may be another's by now.
+    if (!this.group || !this.exit) killTree(this.child, { group: this.group, platform: this.platform, spawn: this.starter });
   }
 
   get alive() {
