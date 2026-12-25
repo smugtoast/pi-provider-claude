@@ -29,7 +29,9 @@ function standIn(then: string) {
 }
 /** Ends what a failed test left, by the pids the stand-in recorded. */
 const cleanUp = (pids: number[]) => { for (const pid of pids) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } };
-const gone = (pids: number[]) => until(() => pids.every((pid) => !isAlive(pid)), `processes ${pids.join(', ')} to be gone`, 10_000);
+/** The most it may take once pi is gone: the 10 s Claude Code is left to end by itself, the 2 s after SIGTERM, and a loaded machine. */
+const WORST_MS = 16_000;
+const gone = (pids: number[], within = WORST_MS) => until(() => pids.every((pid) => !isAlive(pid)), `processes ${pids.join(', ')} to be gone`, within);
 const launch = (binary: string, root: string) =>
   new ClaudeProcess({ claudePath: binary, env: { PATH: process.env.PATH! }, model: 'm', systemPrompt: 'p', tools: [], cwd: root, runDir: root });
 const src = (path: string) => JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', path)).href);
@@ -65,6 +67,37 @@ test('pi killed outright: a web run\'s Claude Code and what it started end too',
   import { dataPaths } from ${src('env.ts')};
   claudeRunner(dataPaths(${JSON.stringify(join(root, 'data'))}), async () => ${JSON.stringify(binary)}, () => true)({ prompt: 'p', system: 's', model: 'm' }).catch(() => {});
 `));
+
+// With its input closed Claude Code finishes what it must, a renewal of the sign-in above all, and a renewal cut short can
+// lose the sign-in. The stand-in does that work once its input ends, and records that it finished it.
+for (const seconds of [2.5, 6]) {
+  test(`pi killed outright: work of ${seconds} s that Claude Code finishes once its input ends is not cut`, async () => {
+    const done = join(scratch('ppc-renew-'), 'done');
+    const fake = standIn(`cat >/dev/null\nsleep ${seconds} && echo ok > '${done}'`);
+    const pi = host(fake.root, `
+      import { ClaudeProcess } from ${src('provider/claude-process.ts')};
+      new ClaudeProcess({ claudePath: ${JSON.stringify(fake.binary)}, env: { PATH: process.env.PATH }, model: 'm', systemPrompt: 'p', tools: [], cwd: ${JSON.stringify(fake.root)}, runDir: ${JSON.stringify(fake.root)} });
+    `);
+    let pids: number[] = [];
+    try {
+      pids = await fake.started();
+      pi.kill('SIGKILL');
+      // Claude Code ends by itself here, so what it left goes with it at once, well before the worst case.
+      await gone(pids, (seconds + 3.5) * 1000);
+      assert.equal(readFileSync(done, 'utf8'), 'ok\n');
+    } finally {
+      pi.kill('SIGKILL');
+      cleanUp(pids);
+    }
+  });
+}
+
+test('a path that is a directory fails to start with its own error', async () => {
+  const root = scratch('ppc-left-');
+  const proc = launch(root, root);
+  await assert.rejects(proc.ready, /claude refused to start/);
+  assert.equal(proc.spawnError, 'EACCES');
+});
 
 async function endLeavesNothing(then: string, end: (proc: ClaudeProcess) => unknown) {
   const fake = standIn(then);

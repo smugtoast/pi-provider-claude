@@ -73,7 +73,7 @@ test('a run cancelled while pi\'s tool runs ends the process that waits for it, 
     const history = await toolUse(env);
     const pid = pidOf(env);
     const aborted = { ...(history[1] as any), content: [], stopReason: 'aborted', timestamp: Date.now() } as Message;
-    env.service.cancelled('s1');
+    env.service.cancelled('s1', [...history, aborted]);
     await until(() => !isAlive(pid), 'the waiting process to end');
     assert.equal((await answer(env, [...history, aborted, user('Go on')])).msg.stopReason, 'stop');
     assert.equal(env.trace().filter((e) => e.event === 'decision' && e.decision === 'new-process').at(-1).resume, 'native');
@@ -85,12 +85,35 @@ test('a cancel in another session, or of a run that awaits no tool, leaves the w
   try {
     const history = await toolUse(env);
     const pid = pidOf(env);
-    env.service.cancelled('s2');
+    env.service.cancelled('s2', history);
     const done = await answer(env, history);
-    env.service.cancelled('s1');
+    env.service.cancelled('s1', history);
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(isAlive(pid), true);
     await answer(env, [...history, done.msg, user('More')]);
     assert.equal(env.log().filter((l) => l.kind === 'spawn').length, 1);
+  } finally { await env.service.close(); }
+});
+
+// An extension's own agent can run under pi's session id. Its runs do not end pi's, and pi's cancel is not about its tool.
+test('a cancel leaves the process of another conversation of the same session that waits for its own tool', async () => {
+  // Two calls: the fake numbers each process's calls alike, where Claude's ids are never the same.
+  const two = { steps: [{ toolCalls: [{ name: 'read_note', args: { name: 'a' } }, { name: 'read_note', args: { name: 'b' } }] }] };
+  const env = setup([{ match: 'SYS-MAIN', ...call }, { match: 'SYS-OTHER', ...two }]);
+  const ask = async (system: string) => {
+    const messages = [user('Read it')];
+    const stream = env.service.streamSimple(claudeModel('claude-haiku-5-5')!, normalizeContext({ systemPrompt: system, messages, tools }), { sessionId: 's1' });
+    const first = await stream.result();
+    const id = first.content.find((c) => c.type === 'toolCall')!.id;
+    return [...messages, first as Message, stopped(id)];
+  };
+  try {
+    const main = await ask('SYS-MAIN');
+    await ask('SYS-OTHER');
+    const [own, other] = env.log().filter((l) => l.kind === 'spawn').map((l) => l.pid as number);
+    env.service.cancelled('s1', main);
+    await until(() => !isAlive(own!), 'the cancelled process to end');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(isAlive(other!), true);
   } finally { await env.service.close(); }
 });

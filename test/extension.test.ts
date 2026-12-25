@@ -119,13 +119,15 @@ test('a run that ends aborted ends the process waiting for its tool; one that en
   const tools = [{ name: 'read_note', description: 'Read a note.', parameters: { type: 'object', properties: {} } }];
   const model = pi.providers[0]!.getModels().find((m) => m.id === 'claude-haiku-5-5')!;
   const stream = pi.providers[0]!.streamSimple(model, normalizeContext({ systemPrompt: 'You are pi.', messages: [user('Hi')], tools }), { sessionId: 'session-1' });
-  assert.equal((await stream.result()).stopReason, 'toolUse');
+  const answered = await stream.result();
+  assert.equal(answered.stopReason, 'toolUse');
+  const result = { role: 'toolResult', toolCallId: answered.content.find((c) => c.type === 'toolCall')!.id };
   const pid = JSON.parse(readFileSync(join(paths.configDir, 'log.jsonl'), 'utf8').split('\n')[0]!).pid as number;
   try {
-    await pi.emit('agent_end', { messages: [{ role: 'assistant', stopReason: 'toolUse' }, { role: 'toolResult' }] });
+    await pi.emit('agent_end', { messages: [{ role: 'assistant', stopReason: 'toolUse' }, result] });
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(isAlive(pid), true);
-    await pi.emit('agent_end', { messages: [{ role: 'assistant', stopReason: 'aborted' }] });
+    await pi.emit('agent_end', { messages: [result, { role: 'assistant', stopReason: 'aborted' }] });
     await until(() => !isAlive(pid), 'the waiting process to end');
   } finally { await pi.emit('session_shutdown'); }
 });
