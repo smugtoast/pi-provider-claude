@@ -40,6 +40,14 @@ async function fakeClaude(mode: string) {
 const kind = (k: string, message?: RegExp) => (e: unknown) => e instanceof ClaudeRunError && e.kind === k && (!message || message.test(e.message));
 const leftIn = async (folder: string) => { try { return await readdir(folder); } catch { return []; } };
 
+test('a run whose account email cannot be taken out of the profile starts no Claude Code and says why', async () => {
+  const fake = await fakeClaude('ok');
+  await mkdir(fake.paths.configDir, { recursive: true });
+  await writeFile(join(fake.paths.configDir, '.claude.json'), 'not JSON');
+  await assert.rejects(fake.run({ prompt: 'p', system: 's', model: 'm' }), kind('unavailable', /email.*Remedy: /s));
+  await assert.rejects(fake.read());
+});
+
 test('Claude Code runs with only the tools named, the plugin\'s config folder, no API key, the prompt on stdin, in a folder under tmpDir removed afterwards', async () => {
   const fake = await fakeClaude('ok');
   const answer = await fake.run({ prompt: 'the prompt', system: 'the system', model: 'claude-haiku-5-5', tools: 'WebFetch' });

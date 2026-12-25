@@ -97,7 +97,11 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
       '--setting-sources', '', '--strict-mcp-config', '--disable-slash-commands', '--no-session-persistence', '--no-chrome',
       '--model', run.model, ...(run.effort ? ['--effort', run.effort] : []), '--system-prompt', run.system];
     const env = claudeEnv(paths, {}, process.env, platform);
-    if (!claudeCodeContext()) hideAccountEmail(paths.configDir);
+    try {
+      if (!claudeCodeContext()) hideAccountEmail(paths.configDir);
+    } catch (error) {
+      throw new ClaudeRunError('unavailable', (error as Error).message);
+    }
     await mkdir(paths.tmpDir, { recursive: true, mode: 0o700 });
     const cwd = await mkdtemp(join(paths.tmpDir, 'web-')); // mode 0700
     const events: Event[] = [];

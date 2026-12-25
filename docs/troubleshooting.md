@@ -6,6 +6,7 @@ Start with `/claude-status`: it says whether Claude Code is downloaded, whether 
 
 - `/claude-status` shows Claude Code's version, whether you are signed in, the plan usage, the settings and the data folder. A chip in pi's footer says what needs your action: see [Plan usage in `/claude-status` and the footer](plan-usage-and-cost.md#plan-usage-in-claude-status-and-the-footer).
 - A turn that ends with "run `/claude-login`" means Claude Code is missing or you are not signed in. Run `/claude-login`.
+- "your account email could not be shown to be out of" a file: the message names the file and the remedy; see [Data and privacy](data-and-privacy.md#credentials-and-network).
 - A turn that stops with an Extra Usage message: see [The Extra Usage brake](plan-usage-and-cost.md#the-extra-usage-brake).
 - Cache reads dropped or turns feel slow: turn on Trace and run `/claude-trace`: see [Diagnostic trace](diagnostics.md#diagnostic-trace).
 - Not covered here: [open an issue](https://github.com/smugtoast/pi-provider-claude/issues/new/choose) and never paste credentials, the sign-in file or full conversations.

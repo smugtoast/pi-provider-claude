@@ -59,6 +59,7 @@ import type { ReportedModel } from '../models.ts';
 import { reportedUsage } from '../usage.ts';
 import { readClaudeSettings, type ClaudeSettings } from '../settings.ts';
 import { isAlive } from '../process-tree.ts';
+import { hideAccountEmail, removeProfileLeftovers } from '../privacy.ts';
 import { openTrace, type Trace, type TraceFn } from '../trace.ts';
 import { ClaudeProcess, RECORD, removeRecords, removeStaleRecords, type McpTool, type ToolResult } from './claude-process.ts';
 import {
@@ -376,6 +377,8 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     swept = true;
     setImmediate(() => {
       try {
+        // Copies of the profile a killed pi was writing.
+        removeProfileLeftovers(paths.configDir);
         // Session files a dead pi left behind; a live one's are its own.
         try {
           for (const name of readdirSync(paths.runDir)) {
@@ -545,6 +548,8 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
         stage = 'binary';
         const claudePath = await options.binary(tr === noTrace ? undefined : tr);
         stage = 'spawn';
+        // Before anything is put in Claude Code's folder for the new process: with no proof that the email is out, none starts.
+        if (!current.claudeCodeContext) hideAccountEmail(paths.configDir);
         if (closed) throw failure('provider-closed', `${PROVIDER_ID} provider is closed`);
         signal?.throwIfAborted();
         // A new process gets the conversation as a native session file, in a working folder kept per conversation.
