@@ -29,8 +29,10 @@ export interface KillOptions {
   env?: NodeJS.ProcessEnv;
 }
 
-/** The longest a renewal of the sign-in is waited for once this process is gone, in twentieths of a second (10 s). */
-const RENEWAL_WAIT_TICKS = 200;
+/** The longest a renewal of the sign-in is waited for once this process is gone, in seconds. */
+const RENEWAL_WAIT_SECONDS = 10;
+/** The same in looks at the lock, 0.05 s apart or more on a slow machine: the end if the clock is set back meanwhile. */
+const RENEWAL_WAIT_TICKS = 20 * RENEWAL_WAIT_SECONDS;
 /** The longest a lock with no holder's name yet is waited for before it is judged, in fiftieths of a second (0.1 s). */
 const UNNAMED_WAIT_TICKS = 5;
 
@@ -41,7 +43,7 @@ const UNNAMED_WAIT_TICKS = 5;
  * and asks the API again), so it is ended at once, except while it renews the sign-in: a renewal cut short can lose it, and
  * after SIGTERM Claude Code waits 2 s only. It renews holding `.oauth_refresh.lock` in its config folder, beside a file that
  * names the holder's pid (2.1.358, checked by the conformance tests); only its own lock counts, so another process's, one
- * left behind or a half-written file end it at once too. It is waited for until that lock goes, `RENEWAL_WAIT_TICKS` at most.
+ * left behind or a half-written file end it at once too. It is waited for until that lock goes, `RENEWAL_WAIT_SECONDS` at most.
  * The lock is made a few milliseconds before the file, and the file is removed before the lock: a lock without it is given
  * `UNNAMED_WAIT_TICKS` for the file to appear or the lock to go, or the program could be ended holding it. In that moment
  * Claude Code can ask the API, so a lock already unnamed before the program started (`left`), which is not its own, gets none.
@@ -54,8 +56,9 @@ left=; [ -d "$lock" ] && [ ! -e "$lock.owner" ] && left=1
 (trap '' TERM HUP; read -r _ <&3
 renewing() { o=; w=0; while [ -z "$left" ] && [ $w -lt ${UNNAMED_WAIT_TICKS} ] && [ -d "$lock" ] && [ ! -e "$lock.owner" ]; do sleep 0.02; w=$((w+1)); done
 [ -d "$lock" ] && kill -0 $$ && read -r o < "$lock.owner"; case $o in *'"pid":'$$[,}]*) ;; *) return 1;; esac; }
-n=0; while [ $n -lt ${RENEWAL_WAIT_TICKS} ] && renewing; do sleep 0.05; n=$((n+1)); done
-if [ $n -eq ${RENEWAL_WAIT_TICKS} ] && renewing; then kill -s TERM 0; sleep 2; fi; kill -s KILL 0) </dev/null >/dev/null 2>&1 &
+n=0; from=$(date +%s); while renewing; do
+if [ $n -ge ${RENEWAL_WAIT_TICKS} ] || [ $(($(date +%s)-from)) -gt ${RENEWAL_WAIT_SECONDS} ]; then kill -s TERM 0; sleep 2; break; fi
+sleep 0.05; n=$((n+1)); done; kill -s KILL 0) </dev/null >/dev/null 2>&1 &
 exec 3<&-; exec "$0" "$@"`;
 
 /**
