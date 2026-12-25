@@ -3,7 +3,7 @@
 // and that starts a `sleep` of its own.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test as nodeTest } from 'node:test';
 import { pathToFileURL } from 'node:url';
@@ -90,20 +90,72 @@ for (const seconds of [1, 2.5, 6]) {
   });
 }
 
-test('pi killed outright: a renewal that does not end is waited for about 10 s, no longer', async () => {
+test('pi killed outright: a renewal that does not end is waited for about 10 s, then ended even if it ignores SIGTERM', async () => {
   const done = join(scratch('ppc-renew-'), 'done');
   const started = Date.now();
-  await killedHostLeavesNothing(conversation, renews(300, done), 16_000);
+  await killedHostLeavesNothing(conversation, `trap '' TERM\n${renews(300, done)}`, 16_000);
   assert.ok(Date.now() - started >= 9_000, 'it was waited for');
 });
 
-// Claude Code's own pid is never 1: the lock of another process, one left behind, or half a file is not its renewal.
-for (const [name, owner] of [['another process\'s', '1'], ['a half-written', "''"]] as const) {
+test('pi killed outright: a program that ignores SIGTERM and renews nothing is ended at once', () => killedHostLeavesNothing(conversation, `trap '' TERM\nexec sleep 300`));
+
+test('pi killed outright: a renewal under way in a config folder whose path has a space is not cut', async () => {
+  const done = join(scratch('ppc-renew-'), 'done');
+  await killedHostLeavesNothing((binary, root) => conversation(binary, root, join(root, 'config folder')), renews(1, done), 1_000 + AT_ONCE_MS);
+  assert.equal(readFileSync(done, 'utf8'), 'ok\n');
+});
+
+// Claude Code's own pid is never 1, and never its own with a digit more: the lock of another process, one left behind, or
+// half a file is not its renewal.
+for (const [name, owner] of [['another process\'s', '1'], ['a longer pid\'s', '"$$"0'], ['a half-written', "''"]] as const) {
   test(`pi killed outright: ${name} renewal lock does not keep Claude Code alive`, async () => {
     const done = join(scratch('ppc-renew-'), 'done');
     await killedHostLeavesNothing(conversation, renews(300, done, owner));
   });
 }
+
+// Claude Code makes the lock folder a few milliseconds before the file that names its holder, and removes that file before
+// the folder. pi can die in between: the watcher gives the file a moment (about 0.1 s) before it judges.
+const lock = 'lock="$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"\nmkdir -p "$lock"';
+
+test('pi killed outright: a renewal whose lock has no holder named yet is given a moment, and is not cut', async () => {
+  const done = join(scratch('ppc-renew-'), 'done');
+  await killedHostLeavesNothing(conversation, `${lock}
+cat >/dev/null
+sleep 0.05
+printf '{"pid":%s}' $$ > "$lock.owner"
+sleep 1 && echo ok > '${done}'
+rm -f "$lock.owner"; rmdir "$lock"
+exec sleep 300`, 1_000 + AT_ONCE_MS);
+  assert.equal(readFileSync(done, 'utf8'), 'ok\n');
+});
+
+test('pi killed outright: a lock being released, its holder\'s name gone already, is not left behind', async () => {
+  let left = '';
+  await killedHostLeavesNothing((binary, root) => {
+    left = join(root, 'config', '.oauth_refresh.lock');
+    return conversation(binary, root);
+  }, `${lock}
+printf '{"pid":%s}' $$ > "$lock.owner"
+cat >/dev/null
+sleep 0.5
+rm -f "$lock.owner"; sleep 0.07; rmdir "$lock"
+exec sleep 300`);
+  assert.equal(existsSync(left), false);
+});
+
+test('pi killed outright: a lock that never gets a holder\'s name keeps Claude Code alive for a moment only', () =>
+  killedHostLeavesNothing(conversation, `${lock}\nexec sleep 300`, 1_000));
+
+// One left unnamed by an earlier kill is there before Claude Code starts, so it is not the lock of this one's renewal.
+test('pi killed outright: a lock left unnamed before Claude Code started gets no moment, in which it could ask the API', async () => {
+  const sent = join(scratch('ppc-renew-'), 'sent');
+  await killedHostLeavesNothing((binary, root) => `
+    (await import('node:fs')).mkdirSync(${JSON.stringify(join(root, 'config', '.oauth_refresh.lock'))}, { recursive: true });
+    ${conversation(binary, root).replace(/import \{ ClaudeProcess \} from (.*);/, 'const { ClaudeProcess } = await import($1);')}
+  `, `cat >/dev/null\nsleep 0.06\necho sent > '${sent}'\nexec sleep 300`);
+  assert.equal(existsSync(sent), false);
+});
 
 test('a path that is a directory fails to start with its own error', async () => {
   const root = scratch('ppc-left-');

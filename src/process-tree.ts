@@ -31,6 +31,8 @@ export interface KillOptions {
 
 /** The longest a renewal of the sign-in is waited for once this process is gone, in twentieths of a second (10 s). */
 const RENEWAL_WAIT_TICKS = 200;
+/** The longest a lock with no holder's name yet is waited for before it is judged, in fiftieths of a second (0.1 s). */
+const UNNAMED_WAIT_TICKS = 5;
 
 /**
  * The watcher and the start of the program, for `/bin/sh -c` with the program as `$0`. The watcher is a background subshell
@@ -40,15 +42,20 @@ const RENEWAL_WAIT_TICKS = 200;
  * after SIGTERM Claude Code waits 2 s only. It renews holding `.oauth_refresh.lock` in its config folder, beside a file that
  * names the holder's pid (2.1.358, checked by the conformance tests); only its own lock counts, so another process's, one
  * left behind or a half-written file end it at once too. It is waited for until that lock goes, `RENEWAL_WAIT_TICKS` at most.
+ * The lock is made a few milliseconds before the file, and the file is removed before the lock: a lock without it is given
+ * `UNNAMED_WAIT_TICKS` for the file to appear or the lock to go, or the program could be ended holding it. In that moment
+ * Claude Code can ask the API, so a lock already unnamed before the program started (`left`), which is not its own, gets none.
  * It only signals `0`, its own process group: no pid of another is kept, and the group cannot be another's while the watcher
  * is in it. `$$` is the program's pid (`exec` makes it take the shell's place, with the same exit code and signal), which is
  * only probed (signal 0).
  */
-const WATCHED = `(trap '' TERM HUP; read -r _ <&3
-lock="$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
-renewing() { o=; [ -d "$lock" ] && kill -0 $$ && read -r o < "$lock.owner"; case $o in *'"pid":'$$[,}]*) ;; *) return 1;; esac; }
+const WATCHED = `lock="$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
+left=; [ -d "$lock" ] && [ ! -e "$lock.owner" ] && left=1
+(trap '' TERM HUP; read -r _ <&3
+renewing() { o=; w=0; while [ -z "$left" ] && [ $w -lt ${UNNAMED_WAIT_TICKS} ] && [ -d "$lock" ] && [ ! -e "$lock.owner" ]; do sleep 0.02; w=$((w+1)); done
+[ -d "$lock" ] && kill -0 $$ && read -r o < "$lock.owner"; case $o in *'"pid":'$$[,}]*) ;; *) return 1;; esac; }
 n=0; while [ $n -lt ${RENEWAL_WAIT_TICKS} ] && renewing; do sleep 0.05; n=$((n+1)); done
-if renewing; then kill -s TERM 0; sleep 2; fi; kill -s KILL 0) </dev/null >/dev/null 2>&1 &
+if [ $n -eq ${RENEWAL_WAIT_TICKS} ] && renewing; then kill -s TERM 0; sleep 2; fi; kill -s KILL 0) </dev/null >/dev/null 2>&1 &
 exec 3<&-; exec "$0" "$@"`;
 
 /**
