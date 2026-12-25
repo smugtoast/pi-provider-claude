@@ -28,7 +28,7 @@ After a tool call the request with the results reaches the API in 48 ms against 
 Where this extension does more, measured the same way:
 
 - **One `claude --version` check** on the first start of a binary, none after; the other project runs none.
-- **A Claude Code process stays running between turns** of an open conversation: that is what makes follow-ups fast. It exits with pi.
+- **A Claude Code process stays running between turns** of an open conversation: that is what makes follow-ups fast. It exits with pi, also when pi is killed, together with anything it started ([limits](docs/how-it-works.md#what-is-left-running)).
 
 Also, not compared in the benchmark:
 

@@ -174,6 +174,8 @@ export interface ClaudeService {
    * message that calls a tool (its process, which waits for the result, is closed), an error, an empty or aborted answer.
    */
   continueConversation(session: string, text: string, options?: { model?: { provider: string; id: string }; signal?: AbortSignal }): Promise<Continuation>;
+  /** Ends the processes of `session` that wait for a tool of a run pi cancelled. */
+  cancelled(session: string): void;
   close(): Promise<void>;
 }
 
@@ -1246,8 +1248,18 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
     return { text: answer, message };
   }
 
+  /**
+   * pi's run of `session` ended cancelled. A process still waiting for a tool's result can take nothing after that (pi's history
+   * then holds the aborted answer), so it ends now, not at the next prompt. It keeps its transcript, which the next one resumes.
+   * pi records the results of the tools it stopped and makes no further request, so this is the only word the service gets.
+   */
+  function cancelled(session: string) {
+    for (const p of pool) if (!p.busy && p.session === session && p.awaiting.length) retire(p, 'abort');
+  }
+
   return {
     streamSimple,
+    cancelled,
     lastEnd: (session) => lastTurns.get(session)?.end,
     continueConversation,
     async close() {

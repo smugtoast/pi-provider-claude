@@ -242,7 +242,10 @@ export function createExtension(options: ExtensionOptions = {}) {
     };
     announce();
     pi.on('session_start', announce);
-    pi.on('agent_end', (_event, ctx) => {
+    pi.on('agent_end', (event, ctx) => {
+      // A cancel while pi's tools run reaches no request of the provider's: the end of the run is where it is seen.
+      const last = event?.messages?.at(-1);
+      if (last?.role === 'assistant' && last.stopReason === 'aborted') service?.cancelled(ctx.sessionManager.getSessionId());
       if (planUsage.version !== announced) announce();
       refreshStatus(ctx);
     });

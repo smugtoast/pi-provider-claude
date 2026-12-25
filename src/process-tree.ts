@@ -1,7 +1,8 @@
 // Ending a Claude Code process together with what it started. POSIX signals a process group for that (a process started
 // `detached` leads its own); Windows has no groups to signal, and `child.kill()` ends only the process itself, so there
 // `taskkill /T` ends the tree.
-import { spawn as nodeSpawn, type ChildProcess } from 'node:child_process';
+import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { accessSync, constants } from 'node:fs';
 import { windowsProgram } from './env.ts';
 
 /** Whether a process with this pid exists: a signal of 0 only checks. A process another user owns answers EPERM and counts as alive. */
@@ -26,6 +27,36 @@ export interface KillOptions {
   spawn?: typeof nodeSpawn;
   /** Where Windows is (its `SystemRoot`) for the path of `taskkill` (default: this process's environment). */
   env?: NodeJS.ProcessEnv;
+}
+
+/**
+ * The watcher and the start of the program, for `/bin/sh -c` with the program as `$0`. The watcher is a background subshell
+ * that waits for the end of fd 3, a pipe only this process holds the other end of, so it sees this process end however it ends
+ * (`kill -9` too). It then signals `0`, its own process group, and nothing else: no pid is kept, so none can be reused, and the
+ * group cannot be another's while the watcher is in it. SIGTERM first, so Claude Code can end cleanly, then SIGKILL. `exec`
+ * makes the program take the shell's place: same pid, exit code and signal.
+ */
+const WATCHED = `(trap '' TERM HUP; read -r _ <&3; kill -s TERM 0; sleep 2; kill -s KILL 0) </dev/null >/dev/null 2>&1 &
+exec 3<&-; exec "$0" "$@"`;
+
+/**
+ * Starts `file` so that nothing it starts stays behind: in a process group of its own, which is ended when `file` exits and,
+ * by the watcher, when this process does. `group` says whether that is so (`killTree` then takes the whole group). It is not
+ * on Windows, and not for a file that cannot be executed, which is started as it is so the start fails with its own error.
+ * A process that leaves the group (`setsid`) is out of reach.
+ */
+export function spawnWatched(start: typeof nodeSpawn, file: string, args: string[], options: SpawnOptions, platform: string = process.platform): { child: ChildProcess; group: boolean } {
+  let group = platform !== 'win32' && process.platform !== 'win32';
+  if (group) try { accessSync(file, constants.X_OK); } catch { group = false; }
+  if (!group) return { child: start(file, args, options), group };
+  const child = start('/bin/sh', ['-c', WATCHED, file, ...args], { ...options, detached: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe'] });
+  child.stdio?.[3]?.on('error', () => { /* the watcher is gone with its group */ });
+  // What the program left, and the watcher. Its pid is still the group's while either lives; with none left there is no group.
+  child.once('exit', () => {
+    killTree(child, { group: true, platform });
+    child.stdio?.[3]?.destroy();
+  });
+  return { child, group };
 }
 
 /** Ends `child`, and what it started where the system lets it be told: never throws, whether or not the process is already gone. */

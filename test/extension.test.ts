@@ -112,6 +112,24 @@ async function turn(provider: Provider, messages: Message[], sessionId = 'sessio
 }
 const user = (text: string): Message => ({ role: 'user', content: text, timestamp: 1 });
 
+test('a run that ends aborted ends the process waiting for its tool; one that ends otherwise leaves it', async () => {
+  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
+  install(paths, [{ steps: [{ toolCalls: [{ name: 'read_note', args: {} }] }] }]);
+  const pi = load(paths);
+  const tools = [{ name: 'read_note', description: 'Read a note.', parameters: { type: 'object', properties: {} } }];
+  const model = pi.providers[0]!.getModels().find((m) => m.id === 'claude-haiku-5-5')!;
+  const stream = pi.providers[0]!.streamSimple(model, normalizeContext({ systemPrompt: 'You are pi.', messages: [user('Hi')], tools }), { sessionId: 'session-1' });
+  assert.equal((await stream.result()).stopReason, 'toolUse');
+  const pid = JSON.parse(readFileSync(join(paths.configDir, 'log.jsonl'), 'utf8').split('\n')[0]!).pid as number;
+  try {
+    await pi.emit('agent_end', { messages: [{ role: 'assistant', stopReason: 'toolUse' }, { role: 'toolResult' }] });
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(isAlive(pid), true);
+    await pi.emit('agent_end', { messages: [{ role: 'assistant', stopReason: 'aborted' }] });
+    await until(() => !isAlive(pid), 'the waiting process to end');
+  } finally { await pi.emit('session_shutdown'); }
+});
+
 test('the extension registers the claude-subscription provider with the plugin\'s models and the /claude-* commands, and starts nothing', () => {
   const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   const pi = load(paths);

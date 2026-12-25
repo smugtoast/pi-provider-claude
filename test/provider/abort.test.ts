@@ -2,10 +2,11 @@
 // while the ask dialog of the Extra Usage guard is open. The turn ends aborted, with one terminal event, and nothing follows it.
 import assert from 'node:assert/strict';
 import { scriptTest as nodeTest } from '../fixtures/platform.ts';
-import { normalizeContext, type AssistantMessageEvent } from '@earendil-works/pi-ai';
+import { normalizeContext, type AssistantMessageEvent, type Message } from '@earendil-works/pi-ai';
 import { claudeModel } from '../../src/models.ts';
+import { isAlive } from '../../src/process-tree.ts';
 import { until } from '../fixtures/until.ts';
-import { setup, tools, turn, user } from '../fixtures/fake-service.ts';
+import { answer, setup, tools, turn, user, type Env } from '../fixtures/fake-service.ts';
 
 const test = (name: string, fn: () => void | Promise<void>) => nodeTest(name, { timeout: 15_000 }, fn);
 
@@ -51,5 +52,45 @@ test('an abort while events are already queued ends aborted (abort raised from o
     });
     assert.equal(r.terminals, 1);
     assert.equal(r.msg.stopReason, 'aborted', `got ${r.msg.stopReason}: ${r.events.map((e) => e.type).join(',')}`);
+  } finally { await env.service.close(); }
+});
+
+// pi stops a running tool by aborting the turn: it records the tool's result and an aborted answer, and makes no request. The
+// process that waits for that tool can take nothing more, so it ends when the run does, not at the next prompt.
+const call = { steps: [{ toolCalls: [{ name: 'read_note', args: { name: 'a' } }] }, { text: 'after the cancel' }] };
+const stopped = (id: string): Message => ({ role: 'toolResult', toolCallId: id, toolName: 'read_note', content: [{ type: 'text', text: 'Operation aborted' }], isError: true, timestamp: Date.now() });
+const pidOf = (env: Env) => env.log().find((l) => l.kind === 'spawn').pid as number;
+const toolUse = async (env: Env) => {
+  const asked = [user('Read it')];
+  const first = await answer(env, asked);
+  const id = first.msg.content.find((c) => c.type === 'toolCall')!.id;
+  return [...asked, first.msg, stopped(id)];
+};
+
+test('a run cancelled while pi\'s tool runs ends the process that waits for it, and the next prompt resumes its transcript', async () => {
+  const env = setup([call]);
+  try {
+    const history = await toolUse(env);
+    const pid = pidOf(env);
+    const aborted = { ...(history[1] as any), content: [], stopReason: 'aborted', timestamp: Date.now() } as Message;
+    env.service.cancelled('s1');
+    await until(() => !isAlive(pid), 'the waiting process to end');
+    assert.equal((await answer(env, [...history, aborted, user('Go on')])).msg.stopReason, 'stop');
+    assert.equal(env.trace().filter((e) => e.event === 'decision' && e.decision === 'new-process').at(-1).resume, 'native');
+  } finally { await env.service.close(); }
+});
+
+test('a cancel in another session, or of a run that awaits no tool, leaves the warm process', async () => {
+  const env = setup([{ steps: [...call.steps, { text: 'still here' }] }]);
+  try {
+    const history = await toolUse(env);
+    const pid = pidOf(env);
+    env.service.cancelled('s2');
+    const done = await answer(env, history);
+    env.service.cancelled('s1');
+    await new Promise((r) => setTimeout(r, 300));
+    assert.equal(isAlive(pid), true);
+    await answer(env, [...history, done.msg, user('More')]);
+    assert.equal(env.log().filter((l) => l.kind === 'spawn').length, 1);
   } finally { await env.service.close(); }
 });

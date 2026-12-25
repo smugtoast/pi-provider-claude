@@ -1,0 +1,102 @@
+// Nothing Claude Code started stays behind: not when pi is killed with no chance to clean up, and not when a process ends.
+// The stand-in Claude Code is a shell script that, like the real one while a turn runs, does not end when its input does,
+// and that starts a `sleep` of its own.
+import assert from 'node:assert/strict';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { test as nodeTest } from 'node:test';
+import { pathToFileURL } from 'node:url';
+import { isAlive } from '../src/process-tree.ts';
+import { ClaudeProcess } from '../src/provider/claude-process.ts';
+import { scratch } from './fixtures/scratch.ts';
+import { until } from './fixtures/until.ts';
+
+const test = (name: string, fn: () => Promise<void>) =>
+  nodeTest(name, { timeout: 30_000, skip: process.platform === 'win32' && 'process groups are POSIX' }, fn);
+
+/** A stand-in that records its pid and its `sleep`'s, then does `then`. */
+function standIn(then: string) {
+  const root = scratch('ppc-left-');
+  const binary = join(root, 'claude');
+  const pids = join(root, 'pids');
+  writeFileSync(binary, `#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\necho "$$ $!" > '${pids}.new'\nmv '${pids}.new' '${pids}'\n${then}\n`);
+  chmodSync(binary, 0o700);
+  const started = () => until(() => {
+    try { return readFileSync(pids, 'utf8').trim().split(' ').map(Number); } catch { return false; }
+  }, 'the stand-in to start');
+  return { root, binary, started };
+}
+/** Ends what a failed test left, by the pids the stand-in recorded. */
+const cleanUp = (pids: number[]) => { for (const pid of pids) try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } };
+const gone = (pids: number[]) => until(() => pids.every((pid) => !isAlive(pid)), `processes ${pids.join(', ')} to be gone`, 10_000);
+const launch = (binary: string, root: string) =>
+  new ClaudeProcess({ claudePath: binary, env: { PATH: process.env.PATH! }, model: 'm', systemPrompt: 'p', tools: [], cwd: root, runDir: root });
+const src = (path: string) => JSON.stringify(pathToFileURL(join(import.meta.dirname, '..', 'src', path)).href);
+
+/** A host of its own (as pi is) that runs `code`, so the test can kill it outright. */
+function host(root: string, code: string): ChildProcess {
+  const file = join(root, 'host.mjs');
+  writeFileSync(file, `${code}\nsetInterval(() => {}, 1000);\n`);
+  return spawn(process.execPath, [file], { stdio: 'ignore' });
+}
+
+async function killedHostLeavesNothing(code: (binary: string, root: string) => string) {
+  const fake = standIn('exec sleep 300');
+  const pi = host(fake.root, code(fake.binary, fake.root));
+  let pids: number[] = [];
+  try {
+    pids = await fake.started();
+    pi.kill('SIGKILL');
+    await gone(pids);
+  } finally {
+    pi.kill('SIGKILL');
+    cleanUp(pids);
+  }
+}
+
+test('pi killed outright: the conversation\'s Claude Code and what it started end too', () => killedHostLeavesNothing((binary, root) => `
+  import { ClaudeProcess } from ${src('provider/claude-process.ts')};
+  new ClaudeProcess({ claudePath: ${JSON.stringify(binary)}, env: { PATH: process.env.PATH }, model: 'm', systemPrompt: 'p', tools: [], cwd: ${JSON.stringify(root)}, runDir: ${JSON.stringify(root)} });
+`));
+
+test('pi killed outright: a web run\'s Claude Code and what it started end too', () => killedHostLeavesNothing((binary, root) => `
+  import { claudeRunner } from ${src('web/run.ts')};
+  import { dataPaths } from ${src('env.ts')};
+  claudeRunner(dataPaths(${JSON.stringify(join(root, 'data'))}), async () => ${JSON.stringify(binary)}, () => true)({ prompt: 'p', system: 's', model: 'm' }).catch(() => {});
+`));
+
+async function endLeavesNothing(then: string, end: (proc: ClaudeProcess) => unknown) {
+  const fake = standIn(then);
+  const proc = launch(fake.binary, fake.root);
+  let pids: number[] = [];
+  try {
+    pids = await fake.started();
+    await end(proc);
+    await proc.exited;
+    await gone(pids);
+  } finally {
+    proc.kill();
+    cleanUp(pids);
+  }
+}
+
+test('a process stopped between turns takes what it started with it', () => endLeavesNothing('cat >/dev/null', (proc) => proc.stop()));
+test('a killed process takes what it started with it', () => endLeavesNothing('exec sleep 300', (proc) => proc.kill()));
+test('a process that exits by itself takes what it started with it', () => endLeavesNothing('exit 0', () => {}));
+
+test('a warm process stays while pi lives', async () => {
+  const fake = standIn('cat >/dev/null');
+  const proc = launch(fake.binary, fake.root);
+  let pids: number[] = [];
+  try {
+    pids = await fake.started();
+    await new Promise((r) => setTimeout(r, 2_500));
+    assert.deepEqual(pids.map(isAlive), [true, true]);
+    assert.equal(proc.alive, true);
+    await proc.stop();
+  } finally {
+    proc.kill();
+    cleanUp(pids);
+  }
+});

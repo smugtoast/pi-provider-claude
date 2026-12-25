@@ -13,7 +13,7 @@ import { billedToExtraUsage, classifiedMessage, EXTRA_USAGE_REJECTION, limitMess
 import type { Usage } from '@earendil-works/pi-ai';
 import { isNotLoggedIn, NOT_SIGNED_IN } from '../account.ts';
 import { claudeEnv, type DataPaths } from '../env.ts';
-import { killTree } from '../process-tree.ts';
+import { killTree, spawnWatched } from '../process-tree.ts';
 import { hideAccountEmail } from '../privacy.ts';
 
 export interface ClaudeRun {
@@ -85,7 +85,6 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
   const platform = system.platform ?? process.platform;
   const start = system.spawn ?? spawn;
   const remove = system.remove ?? rm;
-  const windows = platform === 'win32';
   return async (run) => {
     let file: string;
     try {
@@ -105,10 +104,9 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
     let stderr = '';
     try {
       await new Promise<void>((resolve, reject) => {
-        // Its own process group, so a stop also ends anything Claude Code started. Not on Windows, where a detached console program
-        // opens a window of its own and there are no groups to signal: there `killTree` ends the tree. `windowsHide` keeps it from
-        // having a window either way.
-        const child = start(file, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, ...(windows ? {} : { detached: true }) });
+        // Its own process group, watched, so a stop or the end of pi also ends anything Claude Code started. Not on Windows, where
+        // there are no groups to signal: there `killTree` ends the tree. `windowsHide` keeps it from having a window.
+        const { child, group } = spawnWatched(start, file, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }, platform);
         let pending = '';
         let size = 0;
         let settled = false;
@@ -119,7 +117,7 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
           settled = true;
           clearTimeout(timer);
           run.signal?.removeEventListener('abort', onAbort);
-          killTree(child, { group: !windows, platform, spawn: start });
+          if (!group || (child.exitCode == null && child.signalCode == null)) killTree(child, { group, platform, spawn: start });
           if (error) reject(error); else resolve();
         };
         // A stop settles at once: a helper holding the pipes open must not keep the run waiting.
@@ -141,15 +139,15 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
             guarded = run.onBilled(run.signal, e.rate_limit_info).catch((error: Error) => stop(new ClaudeRunError('billing', error.message)));
           }
         };
-        child.stdout.setEncoding('utf8').on('data', (d: string) => {
+        child.stdout!.setEncoding('utf8').on('data', (d: string) => {
           size += d.length;
           if (size > MAX_OUTPUT) return stop(new ClaudeRunError('failed', 'Claude Code wrote too much'));
           const lines = (pending + d).split('\n');
           pending = lines.pop()!;
           for (const line of lines) onLine(line);
         });
-        child.stderr.setEncoding('utf8').on('data', (d: string) => { stderr = (stderr + d).slice(-2000); });
-        child.stdin.on('error', () => { /* reported through the exit */ });
+        child.stderr!.setEncoding('utf8').on('data', (d: string) => { stderr = (stderr + d).slice(-2000); });
+        child.stdin!.on('error', () => { /* reported through the exit */ });
         child.on('error', (error) => finish(new ClaudeRunError('unavailable', `Claude Code could not start (${(error as NodeJS.ErrnoException).code ?? error.name})`)));
         child.on('close', (code) => {
           if (pending) onLine(pending);
@@ -161,7 +159,7 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
           }
           void guarded.then(() => finish());
         });
-        child.stdin.end(run.prompt);
+        child.stdin!.end(run.prompt);
       });
       // The last event is the result. Tool calls come in the assistant events.
       const result = events.findLast((e) => e?.type === 'result');
