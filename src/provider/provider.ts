@@ -1253,11 +1253,14 @@ export function openClaudeService(options: ServiceOptions): ClaudeService {
    * then holds the aborted answer), so it ends now, not at the next prompt. It keeps its transcript, which the next one resumes.
    * pi records the results of the tools it stopped and makes no further request, so this is the only word the service gets.
    * Only the processes whose calls all have a result in the run are the run's: another conversation under the same session id
-   * waits for calls of its own.
+   * waits for calls of its own. A run that failed while it was cancelled tells only its failure, one assistant message: then
+   * all that wait for a tool end, which costs another conversation at most a new process.
    */
   function cancelled(session: string, messages: readonly unknown[]) {
-    const answered = new Set((messages as readonly { role?: string; toolCallId?: string }[]).flatMap((m) => m.role === 'toolResult' ? [toolId(m.toolCallId!)] : []));
-    for (const p of pool) if (!p.busy && p.session === session && p.awaiting.length && p.awaiting.every((a) => answered.has(a.id))) retire(p, 'abort');
+    const run = messages as readonly { role?: string; toolCallId?: string }[];
+    const failed = run.length === 1 && run[0]!.role === 'assistant';
+    const answered = new Set(run.flatMap((m) => m.role === 'toolResult' ? [toolId(m.toolCallId!)] : []));
+    for (const p of pool) if (!p.busy && p.session === session && p.awaiting.length && (failed || p.awaiting.every((a) => answered.has(a.id)))) retire(p, 'abort');
   }
 
   return {

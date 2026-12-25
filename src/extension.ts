@@ -244,8 +244,9 @@ export function createExtension(options: ExtensionOptions = {}) {
     pi.on('session_start', announce);
     pi.on('agent_end', (event, ctx) => {
       // A cancel while pi's tools run reaches no request of the provider's: the end of the run is where it is seen.
+      // pi before 1.5.2 ends such a run as 'error', like one that failed: its signal tells them apart.
       const last = event?.messages?.at(-1);
-      if (last?.role === 'assistant' && last.stopReason === 'aborted') service?.cancelled(ctx.sessionManager.getSessionId(), event.messages);
+      if (last?.role === 'assistant' && (last.stopReason === 'aborted' || ctx.signal?.aborted)) service?.cancelled(ctx.sessionManager.getSessionId(), event.messages);
       if (planUsage.version !== announced) announce();
       refreshStatus(ctx);
     });

@@ -112,7 +112,8 @@ async function turn(provider: Provider, messages: Message[], sessionId = 'sessio
 }
 const user = (text: string): Message => ({ role: 'user', content: text, timestamp: 1 });
 
-test('a run that ends aborted ends the process waiting for its tool; one that ends otherwise leaves it', async () => {
+// pi before 1.5.2 ends a cancelled run as 'error', with the run's signal aborted; later ones as 'aborted'.
+for (const stopReason of ['aborted', 'error']) test(`a cancelled run that ends as ${stopReason} ends the process waiting for its tool; one not cancelled leaves it`, async () => {
   const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   install(paths, [{ steps: [{ toolCalls: [{ name: 'read_note', args: {} }] }] }]);
   const pi = load(paths);
@@ -125,9 +126,11 @@ test('a run that ends aborted ends the process waiting for its tool; one that en
   const pid = JSON.parse(readFileSync(join(paths.configDir, 'log.jsonl'), 'utf8').split('\n')[0]!).pid as number;
   try {
     await pi.emit('agent_end', { messages: [{ role: 'assistant', stopReason: 'toolUse' }, result] });
+    await pi.emit('agent_end', { messages: [result, { role: 'assistant', stopReason: 'error' }] });
     await new Promise((r) => setTimeout(r, 300));
     assert.equal(isAlive(pid), true);
-    await pi.emit('agent_end', { messages: [result, { role: 'assistant', stopReason: 'aborted' }] });
+    if (stopReason === 'error') pi.ctx.signal = AbortSignal.abort();
+    await pi.emit('agent_end', { messages: [result, { role: 'assistant', stopReason }] });
     await until(() => !isAlive(pid), 'the waiting process to end');
   } finally { await pi.emit('session_shutdown'); }
 });

@@ -80,6 +80,16 @@ test('a run cancelled while pi\'s tool runs ends the process that waits for it, 
   } finally { await env.service.close(); }
 });
 
+test('a cancelled run that failed, of which pi tells only the failure, ends the process too', async () => {
+  const env = setup([call]);
+  try {
+    const history = await toolUse(env);
+    const failure = { ...(history[1] as any), content: [], stopReason: 'aborted', timestamp: Date.now() } as Message;
+    env.service.cancelled('s1', [failure]);
+    await until(() => !isAlive(pidOf(env)), 'the waiting process to end');
+  } finally { await env.service.close(); }
+});
+
 test('a cancel in another session, or of a run that awaits no tool, leaves the warm process', async () => {
   const env = setup([{ steps: [...call.steps, { text: 'still here' }] }]);
   try {
@@ -111,6 +121,7 @@ test('a cancel leaves the process of another conversation of the same session th
     const main = await ask('SYS-MAIN');
     await ask('SYS-OTHER');
     const [own, other] = env.log().filter((l) => l.kind === 'spawn').map((l) => l.pid as number);
+    env.service.cancelled('s1', [user('Another prompt'), { ...(main[1] as any), content: [], stopReason: 'aborted' } as Message]); // cancelled before any tool
     env.service.cancelled('s1', main);
     await until(() => !isAlive(own!), 'the cancelled process to end');
     await new Promise((r) => setTimeout(r, 300));
