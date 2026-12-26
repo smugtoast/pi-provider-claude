@@ -129,41 +129,11 @@ test('a binary that cannot be had or started is a failure, not a crash', async (
   assert.deepEqual(await leftIn(fake.paths.tmpDir), []);
 });
 
-test('a request billed to Extra Usage asks the guard once, while Claude Code keeps going; a yes gives the answer', async () => {
-  const fake = await fakeClaude('billed');
-  let asked = 0;
-  const answer = await fake.run({ prompt: 'p', system: 's', model: 'm', onBilled: async () => { asked++; await new Promise((r) => setTimeout(r, 400)); } });
-  assert.equal(answer, 'the answer', 'the run waits for the guard even when Claude Code finished first');
-  assert.equal(asked, 1);
-});
-
-test('a guard that refuses Extra Usage stops the run at once as a billing error, and the folder goes', async () => {
-  const fake = await fakeClaude('billed-hang');
-  const started = Date.now();
-  await assert.rejects(fake.run({ prompt: 'p', system: 's', model: 'm', timeoutMs: 20_000, onBilled: async () => { throw new Error('Claude Code billing: no'); } }),
-    kind('billing', /^Claude Code billing: no$/));
-  assert.ok(Date.now() - started < 5000, 'stopped without waiting for the time cap');
-  assert.deepEqual(await leftIn(fake.paths.tmpDir), []);
-});
-
-test('a request on the plan never asks the guard', async () => {
-  let asked = 0;
-  assert.equal(await (await fakeClaude('plan')).run({ prompt: 'p', system: 's', model: 'm', onBilled: async () => { asked++; } }), 'the answer');
-  assert.equal(asked, 0);
-});
-
 test('the plan limit names its window and says "usage limit"; Anthropic refusing Extra Usage is a billing error', async () => {
   await assert.rejects((await fakeClaude('rejected')).run({ prompt: 'p', system: 's', model: 'm' }),
     kind('limit', /^Claude subscription usage limit reached \(5-hour window\)\.$/));
   await assert.rejects((await fakeClaude('classified')).run({ prompt: 'p', system: 's', model: 'm' }),
     kind('billing', /^Claude Code billing: Anthropic classified this request as Extra Usage/));
-});
-
-test('a Claude Code that exits while the guard decides still ends with the guard\'s refusal', async () => {
-  const fake = await fakeClaude('billed-crash');
-  await assert.rejects(fake.run({ prompt: 'p', system: 's', model: 'm', onBilled: async () => { await new Promise((r) => setTimeout(r, 300)); throw new Error('Claude Code billing: no'); } }),
-    kind('billing', /^Claude Code billing: no$/));
-  assert.deepEqual(await leftIn(fake.paths.tmpDir), []);
 });
 
 test('the run reports the tokens of its result to onUsage, in pi\'s shape, at no cost (a subscription)', async () => {

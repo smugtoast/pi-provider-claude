@@ -26,7 +26,7 @@ import { sharedPrefix, startMockApi, type Captured, type MockApi } from './mock-
  */
 const SECOND_REQUEST_PREFIX = 1;
 
-const SETTINGS: ClaudeSettings = { claudeCodeContext: false, extraUsage: 'allow', webTools: true, contextWindow: '400k' };
+const SETTINGS: ClaudeSettings = { claudeCodeContext: false, webTools: true, contextWindow: '400k' };
 /** The headers of a request Anthropic billed to Extra Usage. */
 const OVERAGE = { 'anthropic-ratelimit-unified-overage-in-use': 'true', 'anthropic-ratelimit-unified-overage-status': 'allowed', 'anthropic-ratelimit-unified-representative-claim': 'overage' };
 const MODEL = claudeModel('claude-sonnet-5-5')!;
@@ -449,33 +449,10 @@ test('native resume: an index that names an entry the transcript does not have i
   assert.deepEqual(decisions.map((d) => [d.resume, d.nativeMiss]), [['rebuilt', 'none-saved'], ['rebuilt', 'refused']]);
 });
 
-test('a turn billed to Extra Usage is stopped in strict mode', async () => {
-  const s = service({ extraUsage: 'strict' });
-  api.reply = () => ({
-    blocks: [{ type: 'text', text: 'billed' }],
-    headers: OVERAGE,
-  });
-  const m = await turn(s, [user('Hello')]);
-  assert.equal(m.stopReason, 'error');
-  assert.match(String(m.errorMessage), /billed to Extra Usage.*extra usage: strict/);
-});
-
-test('a billed answer that calls a tool is stopped in strict mode before pi runs the tool', async () => {
-  const s = service({ extraUsage: 'strict' });
-  const from = api.requests.length;
-  api.reply = () => ({ blocks: [{ type: 'tool_use', id: 'toolu_conformance_billed', name: 'mcp__pi__read_note', input: { name: 'groceries' } }], headers: OVERAGE });
-  const m = await turn(s, [user('Which fruit is on my groceries note?')]);
-  assert.equal(m.stopReason, 'error');
-  assert.match(String(m.errorMessage), /billed to Extra Usage.*extra usage: strict/);
-  assert.deepEqual(m.content, [], 'the billed tool call was handed to pi');
-  await new Promise((r) => setTimeout(r, 500));
-  assert.equal(since(from).length, 1, 'a second request went out after the billed one');
-});
-
-test('allow warns on every billed turn, though Claude Code reports the billing once', async () => {
+test('a turn billed to Extra Usage goes on, and its report reaches the listener', async () => {
   const { paths, binary: bin } = install();
-  const warned: string[] = [];
-  const s = openClaudeService({ paths, binary: async () => bin, settings: () => SETTINGS, extraUsage: { warn: (text) => warned.push(text) } });
+  const billed: unknown[] = [];
+  const s = openClaudeService({ paths, binary: async () => bin, settings: () => SETTINGS, onRateLimit: (info) => { if (info.overageInUse) billed.push(info); } });
   services.push(s);
   api.reply = () => ({ blocks: [{ type: 'text', text: 'billed' }], headers: OVERAGE });
   const messages: Message[] = [user('one')];
@@ -485,7 +462,17 @@ test('allow warns on every billed turn, though Claude Code reports the billing o
     messages.push(user(next));
   }
   assert.equal((await turn(s, messages)).stopReason, 'stop');
-  assert.equal(warned.length, 3, `${warned.length} warnings for 3 billed turns`);
+  assert.ok(billed.length >= 1, 'no report reached the listener');
+});
+
+test('a billed answer that calls a tool hands it to pi, with no request the owner did not make', async () => {
+  const s = service({});
+  const from = api.requests.length;
+  api.reply = () => ({ blocks: [{ type: 'tool_use', id: 'toolu_conformance_billed', name: 'mcp__pi__read_note', input: { name: 'groceries' } }], headers: OVERAGE });
+  const m = await turn(s, [user('Which fruit is on my groceries note?')]);
+  assert.equal(m.stopReason, 'toolUse', m.errorMessage);
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(since(from).length, 1, 'a second request went out before the tool result');
 });
 
 test('the plan limit ends the turn with the window and when it resets', async () => {

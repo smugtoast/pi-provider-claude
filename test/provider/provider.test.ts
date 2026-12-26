@@ -17,7 +17,7 @@ import type { RatesLookup } from '../../src/cost.ts';
 import { PRICES } from '../../src/prices.ts';
 import { claudeModel } from '../../src/models.ts';
 import { writeClaudeSettings, type ClaudeSettings } from '../../src/settings.ts';
-import { ASK_QUESTION, EXTRA_USAGE_WARNING, openClaudeService, type ExtraUsageHooks } from '../../src/provider/provider.ts';
+import { openClaudeService } from '../../src/provider/provider.ts';
 import { isAlive } from '../../src/process-tree.ts';
 import { until } from '../fixtures/until.ts';
 
@@ -28,7 +28,7 @@ const FAKE = join(import.meta.dirname, '..', 'fixtures', 'fake-claude.mjs');
 const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
-type Options = { binary?: string; settings?: () => ClaudeSettings; maxProcesses?: number; idleMs?: number; oneShotIdleMs?: number; extraUsage?: ExtraUsageHooks; maxReminderChars?: number;
+type Options = { binary?: string; settings?: () => ClaudeSettings; maxProcesses?: number; idleMs?: number; oneShotIdleMs?: number; warn?: (message: string) => void; maxReminderChars?: number;
   onRateLimit?: (info: RateLimitInfo, model?: string) => void; rates?: RatesLookup };
 
 /** A service whose `claude` is the fake, following `script`; `log()` returns what the fake was given. */
@@ -39,7 +39,7 @@ function setup(script: unknown[], options: Options = {}) {
   mkdirSync(paths.configDir, { recursive: true });
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   const binary = options.binary ?? FAKE;
-  const service = openClaudeService({ paths, binary: async () => binary, settings: options.settings, maxProcesses: options.maxProcesses, idleMs: options.idleMs, oneShotIdleMs: options.oneShotIdleMs, extraUsage: options.extraUsage, maxReminderChars: options.maxReminderChars, onRateLimit: options.onRateLimit, rates: options.rates });
+  const service = openClaudeService({ paths, binary: async () => binary, settings: options.settings, maxProcesses: options.maxProcesses, idleMs: options.idleMs, oneShotIdleMs: options.oneShotIdleMs, warn: options.warn, maxReminderChars: options.maxReminderChars, onRateLimit: options.onRateLimit, rates: options.rates });
   const logFile = join(paths.configDir, 'log.jsonl');
   const log = (): any[] => jsonLines(logFile);
   return { root, paths, service, log };
@@ -1005,7 +1005,7 @@ const userInputs = (env: Env) => env.log().filter((l) => l.kind === 'stdin' && l
 
 for (const claudeCodeContext of [false, true]) {
   test(`added instructions reach the warm process as a <system-reminder> before the next input (context ${claudeCodeContext ? 'on' : 'off'})`, async () => {
-    const env = setup([{ steps: [{ text: 'a' }, { text: 'b' }, { text: 'c' }] }], { settings: () => ({ claudeCodeContext, extraUsage: 'strict', webTools: true, contextWindow: '400k' }) });
+    const env = setup([{ steps: [{ text: 'a' }, { text: 'b' }, { text: 'c' }] }], { settings: () => ({ claudeCodeContext, webTools: true, contextWindow: '400k' }) });
     try {
       const messages: Message[] = [user('one')];
       messages.push((await step(env, messages)).msg, sys('Answer in Spanish.'), sys('Be brief.'), user('two'));
@@ -1101,10 +1101,10 @@ test("the Claude Code context switch, read from the extension's settings: off re
   try {
     const messages: Message[] = [user('Hi')];
     const first = await step(env, messages);
-    writeClaudeSettings(env.paths.data, { claudeCodeContext: true, extraUsage: 'strict' });
+    writeClaudeSettings(env.paths.data, { claudeCodeContext: true });
     messages.push(first.msg, user('Again'));
     const second = await step(env, messages);
-    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage: 'strict' });
+    writeClaudeSettings(env.paths.data, { claudeCodeContext: false });
     messages.push(second.msg, user('Once more'));
     await step(env, messages);
     const inits = env.log().filter((l) => l.kind === 'initialize');
@@ -1118,7 +1118,7 @@ test("the Claude Code context switch, read from the extension's settings: off re
 });
 
 test('the settings can come from the caller instead of the settings file', async () => {
-  const env = setup([{ steps: [{ text: 'One.' }] }], { settings: () => ({ claudeCodeContext: true, extraUsage: 'strict', webTools: true, contextWindow: '400k' }) });
+  const env = setup([{ steps: [{ text: 'One.' }] }], { settings: () => ({ claudeCodeContext: true, webTools: true, contextWindow: '400k' }) });
   try {
     await step(env, [user('Hi')]);
     assert.equal(env.log().find((l) => l.kind === 'initialize').appendSystemPrompt, 'You are pi.');
@@ -1136,306 +1136,6 @@ test('a reached plan limit names its window and when it resets', async () => {
     assert.equal(last, 'Claude subscription usage limit reached.');
     // Gentle Shell's subagent error classifier (lib/agents-protocol.ts), which moves to its fallback model on a match.
     assert.match(last, /quota|billing|out of budget|usage.?limit|credit balance/i, 'Gentle Shell reads a plan limit as quota');
-  } finally { await env.service.close(); }
-});
-
-// The usage-credit guard: a turn billed to Extra Usage (usage credits) instead of the plan, by the `extraUsage` mode.
-const extraSettings = (env: Env, extraUsage: ClaudeSettings['extraUsage']) => writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage });
-
-test('strict: a turn Claude Code reports as billed to Extra Usage (overageInUse or isUsingOverage) stops with a clear error and its process goes', async () => {
-  const warned: string[] = [];
-  const env = setup([{ steps: [{ overageInUse: true, text: 'billed' }, { overage: true, text: 'billed too' }, { text: 'plan' }] }], { extraUsage: { warn: (t) => warned.push(t), ask: async () => true } });
-  try {
-    extraSettings(env, 'strict');
-    const first = await step(env, [user('Hi')]);
-    assert.equal(first.msg.stopReason, 'error');
-    assert.match(first.msg.errorMessage!, /^Claude Code billing: this request was billed to Extra Usage \(usage credits\), not your Claude plan\. The turn was stopped so no more requests are billed \(extra usage: strict\)\./);
-    assert.match(first.msg.errorMessage!, /change the mode to ask or allow with \/claude-settings/);
-    assert.deepEqual(first.msg.content, [], 'nothing of the billed answer is passed on');
-    const second = await step(env, [user('Hi again')], { sessionId: 's2' });
-    assert.match(second.msg.errorMessage!, /billed to Extra Usage/);
-    for (const pid of env.log().filter((l) => l.kind === 'spawn').map((l) => l.pid)) await until(() => !isAlive(pid), 'the billed process to be stopped');
-    assert.deepEqual((await step(env, [user('third')])).msg.content, [{ type: 'text', text: 'plan' }]);
-    assert.deepEqual(warned, [], 'strict never asks or lets it through');
-  } finally { await env.service.close(); }
-});
-
-test('strict: a billed answer that calls a tool is stopped before pi runs the tool', async () => {
-  const env = setup([{ steps: [{ overageInUse: true, toolCalls: [{ name: 'read_note', args: { name: 'groceries' } }] }, { text: 'never' }] }]);
-  try {
-    extraSettings(env, 'strict');
-    const r = await step(env, [user('Fruit on my note?')]);
-    assert.equal(r.msg.stopReason, 'error');
-    assert.match(r.msg.errorMessage!, /billed to Extra Usage.*extra usage: strict/);
-    assert.deepEqual(r.msg.content, [], 'the billed tool call is not handed to pi');
-    assert.equal(r.done.type, 'error');
-    assert.deepEqual(env.log().filter((l) => l.kind === 'mcp-result'), [], 'no tool result reached Claude Code, so no second request went out');
-  } finally { await env.service.close(); }
-});
-
-test('strict: a billing report that comes after the wait still stops the tool results before Claude Code sends them on', async () => {
-  const env = setup([{ steps: [{ overageInUse: true, billingDelayMs: 1000, toolCalls: [{ name: 'read_note', args: { name: 'groceries' } }] }, { text: 'never' }] }]);
-  try {
-    extraSettings(env, 'strict');
-    const messages: Message[] = [user('Fruit on my note?')];
-    const call = await step(env, messages);
-    assert.equal(call.msg.stopReason, 'toolUse', 'the report had not come: the call goes to pi');
-    await lateReport(env); // pi runs the tool, or the owner writes; the late report arrives meanwhile
-    const id = call.msg.content.find((c) => c.type === 'toolCall')!.id;
-    messages.push(call.msg as Message, result(id, 'read_note', 'a mango'));
-    const r = await step(env, messages);
-    assert.equal(r.msg.stopReason, 'error');
-    assert.match(r.msg.errorMessage!, /billed to Extra Usage.*extra usage: strict/);
-    assert.deepEqual(env.log().filter((l) => l.kind === 'mcp-result'), [], 'the result never reached Claude Code, so no further billed request went out');
-  } finally { await env.service.close(); }
-});
-
-test('strict: a late billing report also stops tool results that go to a new process (a changed setting)', async () => {
-  const env = setup([{ steps: [{ overageInUse: true, billingDelayMs: 1000, toolCalls: [{ name: 'read_note', args: { name: 'groceries' } }] }, { text: 'never' }] }]);
-  try {
-    extraSettings(env, 'strict');
-    const messages: Message[] = [user('Fruit on my note?')];
-    const call = await step(env, messages);
-    await lateReport(env); // pi runs the tool, or the owner writes; the late report arrives meanwhile
-    const id = call.msg.content.find((c) => c.type === 'toolCall')!.id;
-    messages.push(call.msg as Message, result(id, 'read_note', 'a mango'));
-    // Thinking turned on: the warm process cannot take the results, and a new one would resume with them.
-    const r = await step(env, messages, { reasoning: 'high' });
-    assert.equal(r.msg.stopReason, 'error');
-    assert.match(r.msg.errorMessage!, /billed to Extra Usage.*extra usage: strict/);
-    assert.equal(env.log().filter((l) => l.kind === 'spawn').length, 1, 'no new process made a request');
-  } finally { await env.service.close(); }
-});
-
-test('strict: a late billing report after a text answer stops the next message before it goes out', async () => {
-  const env = setup([{ steps: [{ overageInUse: true, billingDelayMs: 1000, text: 'Billed.' }, { text: 'never' }] }]);
-  try {
-    extraSettings(env, 'strict');
-    const messages: Message[] = [user('Hi')];
-    const first = await step(env, messages);
-    assert.equal(first.msg.stopReason, 'stop', 'the report had not come: the answer went to pi');
-    await lateReport(env); // pi runs the tool, or the owner writes; the late report arrives meanwhile
-    messages.push(first.msg as Message, user('And then?'));
-    const r = await step(env, messages);
-    assert.equal(r.msg.stopReason, 'error');
-    assert.match(r.msg.errorMessage!, /billed to Extra Usage.*extra usage: strict/);
-    assert.deepEqual(env.log().filter((l) => l.kind === 'stdin' && l.msg.type === 'user').map((l) => l.msg.message.content),
-      [[{ type: 'text', text: 'Hi' }]], 'the next message never reached Claude Code');
-  } finally { await env.service.close(); }
-});
-
-test('ask: a late billing report is asked about before the tool results go on; a no keeps them from Claude Code', async () => {
-  const asked: string[] = [];
-  const env = setup([{ steps: [{ overageInUse: true, billingDelayMs: 1000, toolCalls: [{ name: 'read_note', args: { name: 'groceries' } }] }, { overageInUse: true, text: 'never' }] }],
-    { extraUsage: { ask: async (s) => { asked.push(s); return false; }, allowed: new Set(), declined: new Set() } });
-  try {
-    extraSettings(env, 'ask');
-    const messages: Message[] = [user('Fruit on my note?')];
-    const call = await step(env, messages);
-    await lateReport(env); // pi runs the tool, or the owner writes; the late report arrives meanwhile
-    const id = call.msg.content.find((c) => c.type === 'toolCall')!.id;
-    messages.push(call.msg as Message, result(id, 'read_note', 'a mango'));
-    const r = await step(env, messages);
-    assert.equal(r.msg.stopReason, 'error');
-    assert.deepEqual(asked, ['s1'], 'asked once');
-    assert.deepEqual(env.log().filter((l) => l.kind === 'mcp-result'), [], 'declined: the result never reached Claude Code');
-  } finally { await env.service.close(); }
-});
-
-test('allow: a process still billed to Extra Usage warns on every turn, though Claude Code reports the state once', async () => {
-  const warned: string[] = [];
-  const env = setup([{ steps: [{ overageInUse: true, text: 'one' }, { overageInUse: true, text: 'two' }, { overageInUse: true, text: 'three' }] }], { extraUsage: { warn: (t) => warned.push(t) } });
-  try {
-    extraSettings(env, 'allow');
-    const messages: Message[] = [user('Hi')];
-    for (const expected of ['one', 'two', 'three']) {
-      const r = await step(env, messages);
-      assert.deepEqual(r.msg.content, [{ type: 'text', text: expected }]);
-      messages.push(r.msg, user('next'));
-    }
-    assert.equal(env.log().filter((l) => l.kind === 'spawn').length, 1, 'one warm process');
-    assert.deepEqual(warned, [EXTRA_USAGE_WARNING, EXTRA_USAGE_WARNING, EXTRA_USAGE_WARNING]);
-  } finally { await env.service.close(); }
-});
-
-test('allow: a process that reports its turns are back on the plan stops warning', async () => {
-  const warned: string[] = [];
-  const env = setup([{ steps: [{ overageInUse: true, text: 'a' }, { text: 'b' }, { text: 'c' }, { overageInUse: true, text: 'd' }] }], { extraUsage: { warn: (t) => warned.push(t) } });
-  try {
-    extraSettings(env, 'allow');
-    const messages: Message[] = [user('Hi')];
-    for (const expected of ['a', 'b', 'c', 'd']) {
-      const r = await step(env, messages);
-      assert.deepEqual(r.msg.content, [{ type: 'text', text: expected }]);
-      messages.push(r.msg, user('next'));
-    }
-    assert.deepEqual(warned, [EXTRA_USAGE_WARNING, EXTRA_USAGE_WARNING], 'a warning for a and d only');
-  } finally { await env.service.close(); }
-});
-
-test('ask: a yes on a billed tool call holds for the tool result and later turns of the session, each warned', async () => {
-  const asked: string[] = [];
-  const warned: string[] = [];
-  const env = setup([{ steps: [{ overageInUse: true, toolCalls: [{ name: 'read_note', args: {} }] }, { overageInUse: true, text: 'two' }, { overageInUse: true, text: 'three' }] }],
-    { extraUsage: { allowed: new Set<string>(), warn: (t) => warned.push(t), ask: async (s) => { asked.push(s); return true; } } });
-  try {
-    extraSettings(env, 'ask');
-    const messages: Message[] = [user('Hi')];
-    const first = await step(env, messages);
-    assert.equal(first.msg.stopReason, 'toolUse', first.msg.errorMessage);
-    messages.push(first.msg, result('toolu_fake_1_0', 'read_note', 'x'));
-    const second = await step(env, messages);
-    assert.equal(second.msg.stopReason, 'stop', second.msg.errorMessage);
-    messages.push(second.msg, user('next'));
-    const third = await step(env, messages);
-    assert.equal(third.msg.stopReason, 'stop', third.msg.errorMessage);
-    assert.deepEqual(asked, ['s1']);
-    assert.equal(warned.length, 3);
-    assert.equal(env.log().filter((l) => l.kind === 'spawn').length, 1);
-  } finally { await env.service.close(); }
-});
-
-test('ask (the default when nothing is set): the owner is asked; a yes holds for that session only, and every billed turn warns', async () => {
-  const asked: string[] = [];
-  const warned: string[] = [];
-  const allowed = new Set<string>();
-  const answers = [true, false];
-  const env = setup([{ steps: [{ overageInUse: true, text: 'one' }, { overageInUse: true, text: 'two' }, { overageInUse: true, text: 'other' }] }],
-    { extraUsage: { allowed, warn: (t) => warned.push(t), ask: async (session, q) => { asked.push(`${session}: ${q}`); return answers.shift() ?? false; } } });
-  try {
-    // No settings file: the default mode asks.
-    const messages: Message[] = [user('Hi')];
-    const first = await step(env, messages, { sessionId: 'A' });
-    assert.deepEqual(first.msg.content, [{ type: 'text', text: 'one' }]);
-    messages.push(first.msg, user('more'));
-    const second = await step(env, messages, { sessionId: 'A' });
-    assert.deepEqual(second.msg.content, [{ type: 'text', text: 'two' }], 'accepted for session A: not asked again');
-    assert.deepEqual([...allowed], ['A']);
-    const other = await step(env, [user('elsewhere')], { sessionId: 'B' });
-    assert.equal(other.msg.stopReason, 'error', 'another session is asked again, and a no stops it');
-    assert.match(other.msg.errorMessage!, /Extra Usage was not accepted for this session \(extra usage: ask\)\. To accept it for this session only, choose allow-session under Extra usage in \/claude-settings/);
-    assert.deepEqual(asked, [`A: ${ASK_QUESTION}`, `B: ${ASK_QUESTION}`]);
-    assert.deepEqual(warned, [EXTRA_USAGE_WARNING, EXTRA_USAGE_WARNING]);
-  } finally { await env.service.close(); }
-});
-
-test('ask with no one to ask stops the turn like strict', async () => {
-  const env = setup([{ steps: [{ overageInUse: true, text: 'billed' }] }]);
-  try {
-    extraSettings(env, 'ask');
-    const r = await step(env, [user('Hi')]);
-    assert.match(r.msg.errorMessage!, /not accepted for this session/);
-  } finally { await env.service.close(); }
-});
-
-test('a declined session is not sent again on another model (a fallback), until allow-session accepts it', async () => {
-  // Gentle Shell retries a quota error on the next model of its chain; a request would be billed before the guard saw it.
-  const declined = new Set<string>();
-  const allowed = new Set<string>();
-  const env = setup([{ steps: [{ overageInUse: true, text: 'billed' }, { overageInUse: true, text: 'billed for s2' }, { text: 'after allow' }] }], { extraUsage: { ask: async () => false, declined, allowed } });
-  try {
-    extraSettings(env, 'ask');
-    const first = await step(env, [user('Hi')]);
-    assert.match(first.msg.errorMessage!, /not accepted for this session/);
-    assert.deepEqual([...declined], ['s1']);
-    const spawned = env.log().length;
-    const fallback = await step(env, [user('Hi')], { model: 'claude-sonnet-5-5' });
-    assert.match(fallback.msg.errorMessage!, /not accepted for this session/);
-    assert.equal(env.log().length, spawned, 'nothing reached Claude Code for the declined session');
-    // Another session is asked on its own.
-    const other = await step(env, [user('Hi')], { sessionId: 's2' });
-    assert.match(other.msg.errorMessage!, /not accepted for this session/);
-    // allow-session clears the decline.
-    allowed.add('s1'); declined.delete('s1');
-    const after = await step(env, [user('Hi')], { model: 'claude-sonnet-5-5' });
-    assert.equal(after.msg.stopReason, 'stop');
-  } finally { await env.service.close(); }
-});
-
-const BLOCKED = /Claude Code billing: .*Nothing was sent: this session stays stopped after its first request billed to Extra Usage \(extra usage: strict\)/;
-
-test('strict: after the first billed turn the session\'s next turns stop before Claude Code starts; another session is not affected', async () => {
-  const blocked = new Map<string, number | undefined>();
-  const env = setup([{ steps: [{ overageInUse: true, text: 'billed' }, { text: 'plan' }] }], { extraUsage: { blocked } });
-  try {
-    extraSettings(env, 'strict');
-    const first = await step(env, [user('Hi')]);
-    assert.match(first.msg.errorMessage!, /extra usage: strict/);
-    assert.doesNotMatch(first.msg.errorMessage!, /Nothing was sent/);
-    assert.deepEqual([...blocked], [['s1', undefined]], 'no reset time was reported: held until released');
-    const spawned = env.log().length;
-    for (const model of ['claude-haiku-5-5', 'claude-sonnet-5-5']) {
-      const again = await step(env, [user('Hi again')], { model });
-      assert.equal(again.msg.stopReason, 'error');
-      assert.match(again.msg.errorMessage!, BLOCKED);
-      assert.deepEqual(again.msg.content, []);
-    }
-    assert.equal(env.log().length, spawned, 'nothing reached Claude Code for the blocked session');
-    assert.deepEqual((await step(env, [user('Hi')], { sessionId: 's2' })).msg.content, [{ type: 'text', text: 'plan' }], 'another session goes on');
-    // Releasing the block (allow-session, a mode change) removes the entry; the mode decides after that.
-    blocked.delete('s1');
-    assert.equal((await step(env, [user('Hi')])).msg.stopReason, 'stop');
-  } finally { await env.service.close(); }
-});
-
-test('strict: a block only holds in strict mode, so a changed mode is not held back by an old one', async () => {
-  const env = setup([{ steps: [{ text: 'plan' }] }], { extraUsage: { blocked: new Map([['s1', undefined]]) } });
-  try {
-    extraSettings(env, 'ask');
-    assert.equal((await step(env, [user('Hi')])).msg.stopReason, 'stop');
-  } finally { await env.service.close(); }
-});
-
-test('strict: the block ends at the plan window reset Claude Code reported; a reset already past or none holds', async () => {
-  let clock = Math.floor(Date.now() / 1000) * 1000;
-  const blocked = new Map<string, number | undefined>();
-  const inAnHour = Math.floor(clock / 1000) + 3600;
-  const env = setup([{ steps: [{ overageInUse: true, resetsAt: inAnHour, text: 'billed' }, { text: 'plan' }, { overageInUse: true, resetsAt: Math.floor(clock / 1000) - 60, text: 'billed 2' }] }], { extraUsage: { blocked, now: () => clock } });
-  try {
-    extraSettings(env, 'strict');
-    await step(env, [user('Hi')]);
-    assert.deepEqual([...blocked], [['s1', inAnHour * 1000]]);
-    const spawned = env.log().length;
-    const held = await step(env, [user('Hi')]);
-    assert.match(held.msg.errorMessage!, BLOCKED);
-    assert.match(held.msg.errorMessage!, /released when the plan window resets at \d{4}-\d\d-\d\d \d\d:\d\d/);
-    assert.equal(env.log().length, spawned);
-    clock += 3600_000 - 1;
-    assert.match((await step(env, [user('Hi')])).msg.errorMessage!, BLOCKED, 'one millisecond before the reset');
-    clock += 1;
-    assert.equal((await step(env, [user('Hi')])).msg.stopReason, 'stop', 'at the reset the session is released');
-    assert.equal(blocked.size, 0);
-    // A reset time that already passed releases nothing the block could wait for: it holds until released.
-    await step(env, [user('Hi')]);
-    assert.deepEqual([...blocked], [['s1', undefined]]);
-  } finally { await env.service.close(); }
-});
-
-test('ask: a declined session is only declined, never blocked; strict first billed turn keeps its own message', async () => {
-  const blocked = new Map<string, number | undefined>();
-  const declined = new Set<string>();
-  const env = setup([{ steps: [{ overageInUse: true, text: 'billed' }] }], { extraUsage: { ask: async () => false, declined, allowed: new Set(), blocked } });
-  try {
-    extraSettings(env, 'ask');
-    const first = await step(env, [user('Hi')]);
-    assert.match(first.msg.errorMessage!, /not accepted for this session/);
-    assert.deepEqual([[...declined], [...blocked]], [['s1'], []]);
-    assert.match((await step(env, [user('Hi')])).msg.errorMessage!, /not accepted for this session/);
-  } finally { await env.service.close(); }
-});
-
-test('allow: the turn goes on, with a warning every time it is billed to Extra Usage', async () => {
-  const warned: string[] = [];
-  const env = setup([{ steps: [{ overageInUse: true, text: 'billed' }, { text: 'plan' }, { overage: true, text: 'billed again' }] }], { extraUsage: { warn: (t) => warned.push(t) } });
-  try {
-    extraSettings(env, 'allow');
-    const messages: Message[] = [user('Hi')];
-    for (const expected of ['billed', 'plan', 'billed again']) {
-      const r = await step(env, messages);
-      assert.deepEqual(r.msg.content, [{ type: 'text', text: expected }]);
-      messages.push(r.msg, user('next'));
-    }
-    assert.deepEqual(warned, [EXTRA_USAGE_WARNING, EXTRA_USAGE_WARNING], 'one warning per billed turn, none for a plan turn');
   } finally { await env.service.close(); }
 });
 
@@ -1503,7 +1203,7 @@ const close = (actual: Record<string, unknown>, expected: Record<string, unknown
 test('API-equivalent cost on: a turn\'s usage.cost is its tokens at the list price of the same model, with 1-hour cache writes at twice the input price; the declared model stays at cost 0', async () => {
   const env = setup([{ steps: [{ text: 'a', usage: USAGE_STEP }] }]);
   try {
-    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
+    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, apiCost: true });
     const r = await step(env, [user('Go')], { model: 'claude-sonnet-5-5' });
     assert.equal(r.msg.stopReason, 'stop');
     assert.deepEqual([r.msg.usage.input, r.msg.usage.output, r.msg.usage.cacheRead, r.msg.usage.cacheWrite, r.msg.usage.totalTokens], [12, 40, 4000, 300, 4352], 'the tokens are as before');
@@ -1518,7 +1218,7 @@ test('API-equivalent cost on: a turn over the long-context threshold is priced w
   const tier = model.tiers![0]!;
   const env = setup([{ steps: [{ text: 'a', usage: { input_tokens: 10, cache_read_input_tokens: tier.inputTokensAbove + 1000, output_tokens: 1_000_000 } }] }]);
   try {
-    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
+    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, apiCost: true });
     const r = await step(env, [user('Go')], { model: 'claude-haiku-5-5' });
     close(r.msg.usage.cost, { output: tier.output, input: 10 * tier.input / 1e6, cacheRead: (tier.inputTokensAbove + 1000) * tier.cacheRead / 1e6 });
   } finally { await env.service.close(); }
@@ -1526,7 +1226,7 @@ test('API-equivalent cost on: a turn over the long-context threshold is priced w
 
 test('API-equivalent cost off (the default): cost stays 0 whether the setting is absent, false, or the settings file does not exist', async () => {
   for (const apiCost of [undefined, false] as const) {
-    const env = setup([{ steps: [{ text: 'a', usage: USAGE_STEP }] }], { settings: () => ({ claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k', ...(apiCost === undefined ? {} : { apiCost }) }) });
+    const env = setup([{ steps: [{ text: 'a', usage: USAGE_STEP }] }], { settings: () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', ...(apiCost === undefined ? {} : { apiCost }) }) });
     try {
       assert.deepEqual((await step(env, [user('Go')], { model: 'claude-sonnet-5-5' })).msg.usage.cost, NO_PRICE, `apiCost ${apiCost}`);
     } finally { await env.service.close(); }
@@ -1542,7 +1242,7 @@ test('API-equivalent cost is read again for every turn: turned on it prices the 
   const env = setup([{ steps: [{ text: 'a', usage: USAGE_STEP }, { text: 'b', usage: USAGE_STEP }, { text: 'c', usage: USAGE_STEP }] }]);
   try {
     const messages: Message[] = [user('one')];
-    const save = (apiCost: boolean) => writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost });
+    const save = (apiCost: boolean) => writeClaudeSettings(env.paths.data, { claudeCodeContext: false, apiCost });
     const costs = [];
     for (const [i, on] of [false, true, false].entries()) {
       save(on);
@@ -1560,7 +1260,7 @@ test('API-equivalent cost is read again for every turn: turned on it prices the 
 test('API-equivalent cost on, a model with no price and no family model: its cost stays 0', async () => {
   const env = setup([{ steps: [{ text: 'a', usage: USAGE_STEP }] }]);
   try {
-    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
+    writeClaudeSettings(env.paths.data, { claudeCodeContext: false, apiCost: true });
     const unlisted = { ...claudeModel('claude-sonnet-5-5')!, id: 'claude-not-in-the-table-9' };
     const stream = env.service.streamSimple(unlisted, normalizeContext({ systemPrompt: 'You are pi.', messages: [user('Go')], tools }), { sessionId: 's1' });
     for await (const _ of stream) { /* drain */ }
@@ -1572,28 +1272,6 @@ test('API-equivalent cost on, a model with no price and no family model: its cos
 });
 
 // A listener of the rate-limit reports (the usage tracker) never breaks the turn or the Extra Usage guard that follows it.
-test('a throwing rate-limit listener does not skip the Extra Usage guard or fail the turn', async () => {
-  const seen: RateLimitInfo[] = [];
-  const asked: string[] = [];
-  const env = setup([{ steps: [{ overageInUse: true, text: 'billed' }, { text: 'plan' }] }], {
-    onRateLimit: (info) => { seen.push(info); throw new Error('a tracker that breaks'); },
-    extraUsage: { ask: async () => { asked.push('asked'); return false; }, warn: () => {} },
-  });
-  try {
-    extraSettings(env, 'ask');
-    const billed = await step(env, [user('Hi')]);
-    assert.ok(seen.length >= 1, 'the listener was called');
-    assert.deepEqual(asked, ['asked'], 'the guard still ran');
-    assert.equal(billed.msg.stopReason, 'error');
-    assert.match(billed.msg.errorMessage!, /^Claude Code billing: this request was billed to Extra Usage .*Extra Usage was not accepted/s, 'the guard\'s own refusal, not the listener\'s error');
-    const plain = setup([{ steps: [{ text: 'plan' }] }], { onRateLimit: () => { throw new Error('a tracker that breaks'); } });
-    try {
-      const ok = await step(plain, [user('Hi')]);
-      assert.equal(ok.msg.stopReason, 'stop');
-      assert.deepEqual(ok.msg.content, [{ type: 'text', text: 'plan' }]);
-    } finally { await plain.service.close(); }
-  } finally { await env.service.close(); }
-});
 
 // The listener is told which model the turn ran on, so a usage scope the turn claims is that model's limit.
 test('the rate-limit listener is given the model of the turn, with the usage scopes the report carries', async () => {

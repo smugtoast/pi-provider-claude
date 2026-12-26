@@ -7,7 +7,7 @@ The [README](../README.md) has the short path: what it is, the measured comparis
 | Install, check platforms, download sizes and pi versions | [Install and first use](install.md) |
 | Use Gentle Shell: usage panel, subagents, web tools, measured numbers | [Gentle Shell](gentle-shell.md) |
 | Know the commands and change settings, including what Claude Code context costs | [Commands and settings](commands-and-settings.md) |
-| See plan usage, handle Extra Usage, price tokens | [Plan usage, Extra Usage and cost](plan-usage-and-cost.md) |
+| See plan usage and Extra Usage, price tokens | [Plan usage, Extra Usage and cost](plan-usage-and-cost.md) |
 | Use or turn off the web tools | [Web tools](web-tools.md) |
 | Understand idle compaction | [Idle compaction](idle-compaction.md) |
 | Understand why the prompt cache is or is not read | [How it works](how-it-works.md) |

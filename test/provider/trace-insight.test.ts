@@ -12,7 +12,7 @@ import { normalizeContext, type AssistantMessageEvent, type Message, type Simple
 import { dataPaths } from '../../src/env.ts';
 import { claudeModel } from '../../src/models.ts';
 import type { ClaudeSettings } from '../../src/settings.ts';
-import { ContinuationError, openClaudeService, type ExtraUsageHooks, type ServiceOptions } from '../../src/provider/provider.ts';
+import { ContinuationError, openClaudeService, type ServiceOptions } from '../../src/provider/provider.ts';
 import { BILLING_WAIT_MS, rssKb } from '../../src/provider/observe.ts';
 import { until } from '../fixtures/until.ts';
 
@@ -23,7 +23,7 @@ const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
 const settings = (change: Partial<ClaudeSettings> = {}): ClaudeSettings =>
-  ({ claudeCodeContext: false, extraUsage: 'strict', webTools: true, contextWindow: '400k', trace: true, ...change });
+  ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true, ...change });
 
 function setup(script: unknown[], options: Partial<ServiceOptions> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ppc-insight-'));
@@ -152,91 +152,8 @@ test('a process that left by itself has no memory figure: it was gone before any
   } finally { await env.service.close(); }
 });
 
-// ---------------------------------------------------------------- Extra Usage
-
-const billed = { overageInUse: true };
-const extra = (env: Env) => named(env.trace(), 'extra-usage');
-
-test('strict: a billed response is recorded with its mode and the decision to stop and block, before the turn ends', async () => {
-  const env = setup([{ steps: [{ ...billed, text: 'billed' }] }], { settings: () => settings({ extraUsage: 'strict' }) });
-  try {
-    assert.equal((await step(env, [user('Hi')])).msg.stopReason, 'error');
-    const events = env.trace().map((e) => e.event);
-    const [event] = extra(env);
-    const { t: _t, process: id, ...fields } = event;
-    assert.match(id, /^[0-9a-f]{8}$/);
-    assert.deepEqual(fields, { event: 'extra-usage', mode: 'strict', decision: 'blocked' });
-    assert.ok(events.indexOf('extra-usage') < events.indexOf('turn-end'));
-  } finally { await env.service.close(); }
-});
-
-test('allow: a billed response is recorded as allowed; a response not billed records nothing', async () => {
-  const env = setup([{ steps: [{ text: 'plan' }, { ...billed, text: 'billed' }] }], { settings: () => settings({ extraUsage: 'allow' }) });
-  try {
-    const messages: Message[] = [user('Hi')];
-    messages.push((await step(env, messages)).msg, user('More'));
-    assert.deepEqual(extra(env), []);
-    await step(env, messages);
-    assert.deepEqual(extra(env).map((e) => [e.mode, e.decision, e.late]), [['allow', 'allowed', undefined]]);
-  } finally { await env.service.close(); }
-});
-
-test('ask: the owner\'s yes is accepted, a session that said yes is allowed, and a no is declined', async () => {
-  let answer = true;
-  const hooks = { ask: async () => answer, allowed: new Set<string>(), declined: new Set<string>(), blocked: new Map<string, number | undefined>(), warn: () => {} };
-  const env = setup([{ steps: [{ ...billed, text: 'one' }, { ...billed, text: 'two' }] }], { settings: () => settings({ extraUsage: 'ask' }), extraUsage: hooks });
-  try {
-    const messages: Message[] = [user('Hi')];
-    messages.push((await step(env, messages)).msg, user('More'));
-    await step(env, messages);
-    assert.deepEqual(extra(env).map((e) => [e.mode, e.decision]), [['ask', 'accepted'], ['ask', 'allowed']]);
-  } finally { await env.service.close(); }
-  answer = false;
-  const no = setup([{ steps: [{ ...billed, text: 'one' }] }], { settings: () => settings({ extraUsage: 'ask' }), extraUsage: { ...hooks, allowed: new Set(), declined: new Set() } });
-  try {
-    assert.equal((await step(no, [user('Hi')])).msg.stopReason, 'error');
-    assert.deepEqual(extra(no).map((e) => [e.mode, e.decision]), [['ask', 'declined']]);
-  } finally { await no.service.close(); }
-});
-
 // ---------------------------------------------------------------- the rest of the outcomes the trace records
 
-/** The fake's late billing report (`billingDelayMs`) has been sent, and the provider has had time to read it. */
-async function lateReport(env: Env) {
-  const log = join(env.paths.configDir, 'log.jsonl');
-  await until(() => existsSync(log) && readFileSync(log, 'utf8').includes('"late-billing"'), 'the late billing report');
-  await new Promise((r) => setTimeout(r, 50));
-}
-/** The `extra-usage` events without their time and process: exactly the fields the trace holds. */
-const decisions = (env: Env) => extra(env).map(({ t: _t, event: _e, process: id, ...fields }) => { assert.match(id, /^[0-9a-f]{8}$/); return fields; });
-const askHooks = (answer: ExtraUsageHooks['ask']): ExtraUsageHooks => ({ ask: answer, allowed: new Set(), declined: new Set(), blocked: new Map(), warn: () => {} });
-
-test('strict: a billing report that came after the answer is recorded as a late block, before the next request goes out', async () => {
-  const env = setup([{ steps: [{ ...billed, billingDelayMs: 1000, toolCalls: [call] }, { text: 'never' }] }], { settings: () => settings({ extraUsage: 'strict' }) });
-  try {
-    const messages: Message[] = [user('Go')];
-    const first = await step(env, messages);
-    assert.equal(first.msg.stopReason, 'toolUse');
-    assert.deepEqual(extra(env), [], 'the report had not come yet');
-    await lateReport(env);
-    messages.push(first.msg, result('toolu_fake_1_0', 'eggs'));
-    assert.equal((await step(env, messages)).msg.stopReason, 'error');
-    assert.deepEqual(decisions(env), [{ mode: 'strict', decision: 'blocked', late: true }]);
-  } finally { await env.service.close(); }
-});
-
-test('ask: a late report is asked about before the next request (late, accepted), and the turn that reads it records its own event', async () => {
-  const env = setup([{ steps: [{ ...billed, billingDelayMs: 1000, toolCalls: [call] }, { ...billed, text: 'Done.' }] }],
-    { settings: () => settings({ extraUsage: 'ask' }), extraUsage: askHooks(async () => true) });
-  try {
-    const messages: Message[] = [user('Go')];
-    const first = await step(env, messages);
-    await lateReport(env);
-    messages.push(first.msg, result('toolu_fake_1_0', 'eggs'));
-    assert.equal((await step(env, messages)).msg.stopReason, 'stop');
-    assert.deepEqual(decisions(env), [{ mode: 'ask', decision: 'accepted', late: true }, { mode: 'ask', decision: 'allowed' }]);
-  } finally { await env.service.close(); }
-});
 
 const ASK_SUMMARY = 'SUMMARIZE-NOW';
 async function conversation(env: Env): Promise<void> {
@@ -244,37 +161,6 @@ async function conversation(env: Env): Promise<void> {
   messages.push((await step(env, messages)).msg, user('more'));
   await step(env, messages);
 }
-
-test('a side turn (an idle compaction summary) is not asked in ask mode: its billed response records not-asked, and so does a late report', async () => {
-  const asked: string[] = [];
-  const hooks = askHooks(async (session) => { asked.push(session); return true; });
-  const env = setup([{ steps: [{ text: 'one' }, { text: 'two' }, { ...billed, text: 'SUMMARY' }] }], { settings: () => settings({ extraUsage: 'ask' }), extraUsage: hooks });
-  try {
-    await conversation(env);
-    await assert.rejects(env.service.continueConversation('s1', ASK_SUMMARY), (e: unknown) => e instanceof ContinuationError && e.reason === 'extra-usage');
-    assert.deepEqual(decisions(env), [{ mode: 'ask', decision: 'not-asked' }]);
-    assert.deepEqual(asked, [], 'nobody was asked');
-  } finally { await env.service.close(); }
-
-  const late = setup([{ steps: [{ text: 'one' }, { ...billed, billingDelayMs: 300, text: 'two' }, { text: 'never' }] }], { settings: () => settings({ extraUsage: 'ask' }), extraUsage: askHooks(async () => true) });
-  try {
-    await conversation(late);
-    await lateReport(late);
-    await assert.rejects(late.service.continueConversation('s1', ASK_SUMMARY), (e: unknown) => e instanceof ContinuationError && e.reason === 'extra-usage');
-    assert.deepEqual(decisions(late), [{ mode: 'ask', decision: 'not-asked', late: true }]);
-  } finally { await late.service.close(); }
-});
-
-test('a turn aborted while the owner is asked records that it was aborted, not a yes or a no', async () => {
-  const controller = new AbortController();
-  const env = setup([{ steps: [{ ...billed, text: 'billed' }] }],
-    { settings: () => settings({ extraUsage: 'ask' }), extraUsage: askHooks(async () => { controller.abort(); return true; }) });
-  try {
-    const r = await step(env, [user('Hi')], { signal: controller.signal });
-    assert.equal(r.msg.stopReason, 'aborted');
-    assert.deepEqual(decisions(env), [{ mode: 'ask', decision: 'aborted' }]);
-  } finally { await env.service.close(); }
-});
 
 test('a billing wait that Claude Code\'s next response cut short ends with next, and the process leaving ends it with exit', async () => {
   // An empty response: Claude Code asks again by itself, so the wait of the first response ends at the next one. The second fails the turn,

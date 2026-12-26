@@ -1,39 +1,5 @@
-// Claude Code's usage reports as the owner reads them: the plan limit reached, and the usage-credit (Extra Usage) guard.
+// Claude Code's usage reports as the owner reads them: the plan limit reached, and Extra Usage (usage credits).
 // Conversation turns (provider.ts) and the web tools (web/run.ts) read the same `rate_limit_event`s, so both use this.
-import type { ClaudeSettings } from './settings.ts';
-
-/**
- * The owner's side of the usage-credit guard. `ask` returns whether the owner accepts Extra Usage for the session (false
- * when no one can be asked); `warn` shows a turn billed to Extra Usage; `allowed` holds the sessions the owner accepted
- * it for, in memory only, so a new session or a restart asks again.
- */
-export interface ExtraUsageHooks {
-  ask?: (session: string, message: string, signal?: AbortSignal) => Promise<boolean>;
-  warn?: (message: string) => void;
-  allowed?: Set<string>;
-  /**
-   * The sessions whose owner said no (or could not be asked): their next turns stop before anything reaches Claude
-   * Code, so a host retrying on another model (Gentle Shell's fallback) is not billed again. Cleared by allow-session.
-   */
-  declined?: Set<string>;
-  /**
-   * The sessions blocked in `strict` mode after their first request billed to Extra Usage (from a turn or a web call):
-   * their next turns and web calls stop before anything reaches Claude Code. The value is when the block ends, in
-   * milliseconds since the epoch: the reset of the plan window Claude Code reported, or `undefined` when it reported none
-   * (then it holds until the mode changes, allow-session, or a restart). In memory only, like `allowed`.
-   */
-  blocked?: Map<string, number | undefined>;
-  /** The clock for a block's end (default `Date.now`); tests replace it. */
-  now?: () => number;
-  /**
-   * Whether someone can answer right now (pi has a UI). Without one (print mode, a background subagent) an error does not
-   * tell anyone to "try again". Default: yes.
-   */
-  interactive?: () => boolean;
-}
-
-/** What a request is called in its error: a conversation `turn`, or a web tool `call`. */
-export type Subject = 'turn' | 'call';
 
 /** How Claude Code names its limit windows (`rateLimitType`), as the owner reads them. */
 const WINDOWS: Record<string, string> = {
@@ -124,43 +90,49 @@ export const localTime = (ms: number) => {
   return `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}`;
 };
 
-// The usage-credit guard. Claude Code's `isUsingOverage` is set only when a plan window is used up and overage is
-// allowed; Anthropic's third-party Extra Usage billing shows only as `overageInUse` (the
-// `anthropic-ratelimit-unified-overage-in-use` header, with `rateLimitType: "overage"`), so any of them counts. The
-// `extraUsage` setting decides what happens (strict, ask, allow). Every message says "billing", which pi does not retry.
+// Extra Usage (usage credits) is told, never stopped or asked about. Claude Code's `isUsingOverage` is set only when a
+// plan window is used up and overage is allowed; Anthropic's third-party Extra Usage billing shows only as `overageInUse`
+// (the `anthropic-ratelimit-unified-overage-in-use` header, with `rateLimitType: "overage"`), so any of them counts.
 export const billedToExtraUsage = (info: RateLimitInfo) =>
   info.overageInUse === true || info.isUsingOverage === true || (info.rateLimitType === 'overage' && info.status !== 'rejected');
 
-const BILLED = 'Claude Code billing: this request was billed to Extra Usage (usage credits), not your Claude plan.';
-export const EXTRA_USAGE_WARNING = 'Claude Code billing: this turn is billed to Extra Usage (usage credits), not your Claude plan.';
-const strictMessage = (subject: Subject) =>
-  `${BILLED} The ${subject} was stopped so no more requests are billed (extra usage: strict). Turn Extra Usage off at ` +
-  'claude.ai/settings/usage, or change the mode to ask or allow with /claude-settings.';
+/** How every sentence that tells of Extra Usage ends: the plugin cannot see every request. */
+const ADVICE = 'To be sure you are never billed, turn Extra Usage off at claude.ai/settings/usage.';
+export const EXTRA_USAGE_WARNING = `Claude Code billing: requests are billed to Extra Usage (usage credits), not your Claude plan. ${ADVICE}`;
+export const COST_UNKNOWN = `Claude Code billing: the cost of the answer that broke off is not known. ${ADVICE}`;
+/** Whose requests a report is of: the turns of pi's conversations (idle summaries too), or the web tools' own runs. */
+export type Billed = 'turns' | 'web';
+export const extraUsageStatus = (of: Billed) =>
+  `Extra Usage: the last report of ${of === 'web' ? 'the web tools' : 'your turns'} says requests are billed to it (usage credits), not your Claude plan. ${ADVICE}`;
+/** What an owner whose settings file said `strict` or `ask` is told, once: that nothing stops or asks any more. */
+export const removedModeMessage = (mode: string) =>
+  `Claude Code billing: the Extra usage setting is gone: pi-provider-claude no longer stops or asks when a request is billed to Extra Usage (yours was ${mode}). ${ADVICE}`;
+
 /**
- * What a turn or web call ends with when its session is blocked after a first request billed to Extra Usage in strict
- * mode: nothing was sent to Claude Code. `until` is when the block ends, when Claude Code reported the plan window's reset.
+ * What the owner is told of Extra Usage from Claude Code's reports: once for each pi session and plan window, and that it
+ * `lasts` for as long as the newest report says so and its plan window has not reset. The web tools are held apart from the
+ * turns: they run on a model of their own, which can have a limit of its own.
  */
-export const blockedMessage = (until?: number) =>
-  `${BILLED} Nothing was sent: this session stays stopped after its first request billed to Extra Usage (extra usage: strict), so ` +
-  `no more requests are billed${until === undefined ? '' : `; it is released when the plan window resets at ${localTime(until)}`}. ` +
-  'Turn Extra Usage off at claude.ai/settings/usage, or change the mode to ask or allow with /claude-settings, ' +
-  'or choose allow-session under Extra usage in /claude-settings.';
-/**
- * What a request ends with when Extra Usage was not accepted for its session. A turn tells the owner to choose allow-session
- * "and try again" only while someone can answer (`interactive`); a web call never does, as the model must not retry it
- * (the owner is told instead).
- */
-export const declinedMessage = (subject: Subject = 'turn', interactive = true) =>
-  `${BILLED} The ${subject} was stopped: Extra Usage was not accepted for this session (extra usage: ask). To accept it for this ` +
-  `session only, ${subject === 'call' ? 'the user can choose' : 'choose'} allow-session under Extra usage in /claude-settings${subject === 'turn' && interactive ? ' and try again' : ''}.`;
-/**
- * What a side turn (an idle compaction's summary, which the owner did not start and may not be watching) ends with when
- * Extra Usage is not accepted for its session in `ask` mode: nothing is asked, and the session is not marked declined.
- */
-export const sideTurnMessage = () =>
-  `${BILLED} The summary was stopped: Extra Usage is not asked about for a request you did not make (extra usage: ask). ` +
-  'To accept it for this session only, choose allow-session under Extra usage in /claude-settings.';
-export const ASK_QUESTION = `${BILLED} Continue this pi session on Extra Usage? A yes holds for this session only.`;
+export class ExtraUsageNotice {
+  private readonly billed = new Map<Billed, number | undefined>();
+  private readonly told = new Set<string>();
+
+  /** Takes one report; true when the owner is to be told of it now. */
+  record(info: RateLimitInfo, of: Billed, session: string, now: number): boolean {
+    if (!billedToExtraUsage(info)) { this.billed.delete(of); return false; }
+    const reset = resetTime(info.resetsAt);
+    this.billed.set(of, reset !== undefined && reset > now ? reset : undefined);
+    const window = JSON.stringify([session, reset ?? info.rateLimitType]);
+    if (this.told.has(window)) return false;
+    this.told.add(window);
+    return true;
+  }
+
+  /** What is billed to Extra Usage now: the turns before the web tools. */
+  lasts(now: number): Billed | undefined {
+    return (['turns', 'web'] as const).find((of) => this.billed.has(of) && now < (this.billed.get(of) ?? Infinity));
+  }
+}
 
 /** Anthropic's refusal to bill a request it classified as Extra Usage. */
 export const EXTRA_USAGE_REJECTION = /out of extra usage|third-party apps now draw from your extra usage|draws? from your usage credits/i;
@@ -169,58 +141,3 @@ export const classifiedMessage = (original: string) =>
   'Claude Code billing: Anthropic classified this request as Extra Usage (not plan usage) and refused it, since Extra Usage is ' +
   'off or used up. The wording of the system prompt can cause this; try turning Claude Code context on in /claude-settings (keep ' +
   `Claude Code's own system prompt) or change pi's system prompt. Original error: ${original}`;
-
-/**
- * What the guard decided for a request billed to Extra Usage, for the diagnostic trace: `allowed` (the mode allows it, or the session
- * accepted it before), `accepted` (the owner said yes now), `declined` (the owner said no, or could not be asked), `blocked`
- * (strict: the request stopped and the session is blocked). A guard that throws gives its decision to the error as
- * `extraUsageDecision`; an error with none (the request was aborted while the owner decided) has not decided.
- */
-export type ExtraUsageDecision = 'allowed' | 'accepted' | 'declined' | 'blocked';
-const decided = <E extends Error>(error: E, decision: ExtraUsageDecision): E => Object.assign(error, { extraUsageDecision: decision });
-
-/**
- * What the `extraUsage` setting says for a request billed to Extra Usage: go on (with a warning) or throw. Shared by
- * conversation turns and the web tools, so both answer to the same mode and the same session's yes or no. It returns what it
- * decided when it goes on (`guardExtraUsage` is the same without the answer).
- */
-export async function decideExtraUsage(hooks: ExtraUsageHooks, current: ClaudeSettings, session: string, signal?: AbortSignal, info?: RateLimitInfo, subject: Subject = 'turn'): Promise<ExtraUsageDecision> {
-  let decision: ExtraUsageDecision = 'allowed';
-  if (current.extraUsage === 'strict') {
-    blockSession(hooks, session, info);
-    throw decided(new Error(strictMessage(subject)), 'blocked');
-  }
-  if (current.extraUsage === 'ask' && !hooks.allowed?.has(session)) {
-    // Claude Code keeps streaming while the owner decides; its events wait in the queue.
-    const yes = await (hooks.ask?.(session, ASK_QUESTION, signal) ?? Promise.resolve(false)).catch(() => false);
-    // A turn aborted while the owner decided ends aborted, and a late yes allows nothing.
-    signal?.throwIfAborted();
-    if (!yes) { hooks.declined?.add(session); throw decided(new Error(declinedMessage(subject, hooks.interactive?.() ?? true)), 'declined'); }
-    hooks.allowed?.add(session);
-    decision = 'accepted';
-  }
-  hooks.warn?.(EXTRA_USAGE_WARNING);
-  return decision;
-}
-
-export async function guardExtraUsage(...args: Parameters<typeof decideExtraUsage>): Promise<void> {
-  await decideExtraUsage(...args);
-}
-
-/** Blocks the session after its first request billed to Extra Usage, until the plan window's reset when that is reported and still ahead. */
-function blockSession(hooks: ExtraUsageHooks, session: string, info?: RateLimitInfo) {
-  if (!hooks.blocked) return;
-  const reset = resetTime(info?.resetsAt);
-  hooks.blocked.set(session, reset !== undefined && reset > (hooks.now ?? Date.now)() ? reset : undefined);
-}
-
-/**
- * Strict mode: throws before anything reaches Claude Code when the session is blocked. A block past the plan window's reset
- * is lifted here. Other modes never block (a block from before a mode change is cleared by the change).
- */
-export function assertNotBlocked(hooks: ExtraUsageHooks, current: ClaudeSettings, session: string): void {
-  if (current.extraUsage !== 'strict' || !hooks.blocked?.has(session)) return;
-  const until = hooks.blocked.get(session);
-  if (until !== undefined && (hooks.now ?? Date.now)() >= until) { hooks.blocked.delete(session); return; }
-  throw new Error(blockedMessage(until));
-}

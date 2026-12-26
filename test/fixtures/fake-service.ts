@@ -7,16 +7,16 @@ import { normalizeContext, type AssistantMessageEvent, type Message, type Simple
 import { runCommand } from '../../src/command.ts';
 import { dataPaths } from '../../src/env.ts';
 import { claudeModel } from '../../src/models.ts';
-import { openClaudeService, type ExtraUsageHooks, type ServiceOptions } from '../../src/provider/provider.ts';
-import type { ClaudeSettings, ExtraUsageMode } from '../../src/settings.ts';
+import { openClaudeService, type ServiceOptions } from '../../src/provider/provider.ts';
+import type { ClaudeSettings } from '../../src/settings.ts';
 import { jsonLines } from './jsonl.ts';
 import { scratch } from './scratch.ts';
 
 export const FAKE = join(import.meta.dirname, 'fake-claude.mjs');
 export const NOT_SIGNED_IN = 'Not signed in to Claude for pi-provider-claude. Run /claude-login to sign in with your Claude subscription.';
 
-/** The settings the service reads: Claude Code context off, the trace on, and the Extra Usage mode given (strict by default). */
-export const settings = (mode: ExtraUsageMode = 'strict'): ClaudeSettings => ({ claudeCodeContext: false, extraUsage: mode, webTools: true, contextWindow: '400k', trace: true });
+/** The settings the service reads: Claude Code context off and the trace on. */
+export const settings = (): ClaudeSettings => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true });
 
 /** One read-only tool, the one the scripts of the fake call. */
 export const tools = [{ name: 'read_note', description: 'Read a note.', parameters: { type: 'object', properties: { name: { type: 'string' } } } }];
@@ -27,14 +27,14 @@ export const text = (t: string) => ({ type: 'text', text: t });
  * A service whose `claude` is the fake following `script`. `log()` is what the fake was given, `trace()` the trace of session
  * `s1`, and `logout()` runs `/claude-logout` as the extension does: after it the binary lookup says "not signed in".
  */
-export function setup(script: unknown[], options: { mode?: ExtraUsageMode; extraUsage?: ExtraUsageHooks; onModels?: ServiceOptions['onModels'] } = {}) {
+export function setup(script: unknown[], options: { warn?: ServiceOptions['warn']; onRateLimit?: ServiceOptions['onRateLimit']; onModels?: ServiceOptions['onModels'] } = {}) {
   const root = scratch('ppc-service-');
   const paths = dataPaths(join(root, 'data'));
   mkdirSync(paths.configDir, { recursive: true });
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   // As the extension's: a turn that finds no sign-in says so before anything starts.
   let signedIn = true;
-  const service = openClaudeService({ paths, binary: async () => { if (!signedIn) throw new Error(NOT_SIGNED_IN); return FAKE; }, settings: () => settings(options.mode), extraUsage: options.extraUsage, onModels: options.onModels });
+  const service = openClaudeService({ paths, binary: async () => { if (!signedIn) throw new Error(NOT_SIGNED_IN); return FAKE; }, settings, warn: options.warn, onRateLimit: options.onRateLimit, onModels: options.onModels });
   const logFile = join(paths.configDir, 'log.jsonl');
   const log = (): any[] => jsonLines(logFile);
   const traceFile = join(paths.data, 'trace', 's1.jsonl');

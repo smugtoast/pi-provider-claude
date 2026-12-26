@@ -8,7 +8,7 @@ const test = (name: string, fn: () => void | Promise<void>) => nodeTest(name, { 
 test('no credential variable from pi or options.env reaches Claude Code; proxies do', async () => {
   const secrets = { ANTHROPIC_API_KEY: 'k1', ANTHROPIC_AUTH_TOKEN: 'k2', CLAUDE_CODE_OAUTH_TOKEN: 'k3', AWS_SECRET_ACCESS_KEY: 'k4', GH_TOKEN: 'k5', ANTHROPIC_BASE_URL: 'http://evil' };
   Object.assign(process.env, secrets);
-  const env = setup([{ steps: [{ text: 'Hi.' }] }], { mode: 'ask' });
+  const env = setup([{ steps: [{ text: 'Hi.' }] }]);
   try {
     const r = await turn(env, [user('Hi')], { env: { ...secrets, OPENAI_API_KEY: 'k6', HTTPS_PROXY: 'http://proxy:3128' } });
     assert.equal(r.msg.stopReason, 'stop');

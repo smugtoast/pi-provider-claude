@@ -9,7 +9,7 @@ import { toolId, type Message } from './history.ts';
 // ---------------------------------------------------------------- why a turn failed
 
 /** Where a turn was when it failed: the part of `run` it was in, which names the cause when nothing more specific does. */
-export type Stage = 'setup' | 'extra-usage' | 'continue' | 'binary' | 'spawn' | 'stream';
+export type Stage = 'setup' | 'continue' | 'binary' | 'spawn' | 'stream';
 
 /**
  * Gives `error` the enumerated reason the trace records for it (and numbers or words that go with it), and returns it. The
@@ -52,7 +52,7 @@ export interface Ended {
 }
 
 const defaults: Record<Stage, string> = {
-  setup: 'setup-failed', 'extra-usage': 'extra-usage-stopped', continue: 'continue-failed', binary: 'binary-unavailable', spawn: 'start-failed', stream: 'unclassified',
+  setup: 'setup-failed', continue: 'continue-failed', binary: 'binary-unavailable', spawn: 'start-failed', stream: 'unclassified',
 };
 
 /** How a process ended, as the trace's fields: a numeric exit code, or a signal when it was ended by one. */

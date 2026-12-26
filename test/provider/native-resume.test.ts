@@ -25,7 +25,7 @@ const FAKE = join(import.meta.dirname, '..', 'fixtures', 'fake-claude.mjs');
 const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
-const settings = (): ClaudeSettings => ({ claudeCodeContext: false, extraUsage: 'strict', webTools: true, contextWindow: '400k', trace: true });
+const settings = (): ClaudeSettings => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true });
 
 function setup(script: unknown[], options: { idleMs?: number; maxProcesses?: number; maxReminderChars?: number } = {}) {
   const current = settings();

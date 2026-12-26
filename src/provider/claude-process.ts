@@ -13,6 +13,7 @@ import { closeSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, re
 import { readFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
+import type { RateLimitInfo } from '../billing.ts';
 import { canonical, toolId, userBlocks, type ImagePart, type TextPart } from './history.ts';
 import { parseReportedModels, type ReportedModel } from '../models.ts';
 import { hideAccountEmail } from '../privacy.ts';
@@ -57,6 +58,11 @@ export interface ClaudeLaunch {
    * is never read. A failure of the listener is ignored.
    */
   onModels?: (models: ReportedModel[]) => void;
+  /**
+   * Given each `rate_limit_event` as it is read, with the process's model, whatever becomes of the answer it belongs to (or
+   * with no turn reading at all). A failure of the listener is ignored.
+   */
+  onRateLimit?: (info: RateLimitInfo, model: string) => void;
 }
 
 export const SERVER = 'pi';
@@ -259,6 +265,7 @@ export class ClaudeProcess {
       } else if (e?.type === 'control_request') {
         this.answerControl(e);
       } else {
+        if (e?.type === 'rate_limit_event') try { launch.onRateLimit?.(e.rate_limit_info ?? {}, this.model); } catch { /* observation only */ }
         // Claude Code starts a new response only once it has an answer to every call of the last one, so what pi was still
         // awaited to be asked for (a call Claude Code answered itself, such as one to a tool pi does not have) will never be.
         if (e?.type === 'stream_event' && e.event?.type === 'message_start' && !e.parent_tool_use_id) this.forgetAwaited();

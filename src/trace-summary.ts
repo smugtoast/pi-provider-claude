@@ -70,8 +70,8 @@ export interface TraceSummary {
   oneShot: { calls: number; cacheRead: number; cacheWrite: number };
   /** The conversation processes that ended and said their age and calls (one-shot processes are left out), and their memory when the extension stopped them. */
   processes: { timed: number; medianAgeMs: number; longestAgeMs: number; medianCalls?: number; mostCalls?: number; sampled: number; medianRssKb: number; largestRssKb: number };
-  /** The responses billed to Extra Usage, by mode and decision. */
-  extraUsage: Record<string, number>;
+  /** The responses billed to Extra Usage. */
+  extraUsage: number;
   /** Process ends by cause. */
   ends: Record<string, number>;
   /** The idle compactions, in order. */
@@ -211,7 +211,7 @@ export function summarizeTrace(text: string): TraceSummary {
   const summary: TraceSummary = {
     turns: 0, cacheRead: 0, cacheWrite: 0, newProcesses: [], breaks: [], tokensLost: 0, ends: {}, idleCompactions: [], errors: {}, errorTurns: [],
     calls: { count: 0, prompts: 0, toolRounds: 0, totalMs: 0, kinds: {} }, phases: { billingEnds: {} }, oneShot: { calls: 0, cacheRead: 0, cacheWrite: 0 },
-    processes: { timed: 0, medianAgeMs: 0, longestAgeMs: 0, sampled: 0, medianRssKb: 0, largestRssKb: 0 }, extraUsage: {},
+    processes: { timed: 0, medianAgeMs: 0, longestAgeMs: 0, sampled: 0, medianRssKb: 0, largestRssKb: 0 }, extraUsage: 0,
     toolUse: { turns: 0, emitted: 0, answered: 0, unmatched: 0, orphans: 0, byId: 0, byArgs: 0, refused: 0 }, plateaus: [], endedBy: {}, externalEnds: [],
     binary: { lockWaits: 0, tookOver: 0, timedOut: 0, longestWaitMs: 0, usesRegistered: 0, recordsSwept: 0, foldersRemoved: 0 },
     cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, planAt: {}, reminders: { count: 0, chars: 0 }, starts: { count: 0, medianMs: 0 }, malformed: 0, truncated: false,
@@ -384,9 +384,7 @@ export function summarizeTrace(text: string): TraceSummary {
         break;
       }
       case 'extra-usage': {
-        const word = (v: unknown) => typeof v === 'string' && WORD.test(v) ? v : '?';
-        const key = `${word(e.mode)} ${word(e.decision)}`;
-        summary.extraUsage[key] = (summary.extraUsage[key] ?? 0) + 1;
+        summary.extraUsage++;
         break;
       }
       case 'tool-use': {
@@ -511,9 +509,8 @@ const kindText = (label: string, t: Tally) => t.count ? [`${t.count} ${label}, $
 const oneShotLines = (o: TraceSummary['oneShot']) => o.calls ? [`One-shot calls (no tools): ${o.calls}, ${count(o.cacheWrite)} tokens written, ${count(o.cacheRead)} read`] : [];
 const reasonCounts = (counts: Record<string, number>) => Object.entries(counts).map(([name, n]) => `${name} ${n}`).join(', ');
 
-function extraUsageLines(extraUsage: Record<string, number>): string[] {
-  const billed = Object.entries(extraUsage);
-  return billed.length ? [`Extra Usage: ${plural(billed.reduce((n, [, m]) => n + m, 0), 'response')} billed (${reasonCounts(extraUsage)})`] : [];
+function extraUsageLines(billed: number): string[] {
+  return billed ? [`Extra Usage: ${plural(billed, 'response')} billed`] : [];
 }
 
 function costLines(c: TraceSummary['cost']): string[] {
@@ -593,7 +590,7 @@ export interface AllSessions {
   ends: Record<string, number>;
   unmatched: number;
   refused: number;
-  extraUsage: Record<string, number>;
+  extraUsage: number;
   cost: TraceSummary['cost'];
   plan: TraceSummary['plan'];
   planAt: TraceSummary['planAt'];
@@ -605,7 +602,7 @@ export function noSessions(): AllSessions {
   const none = () => ({ count: 0, tokens: 0 });
   return {
     sessions: 0, truncated: 0, turns: 0, cacheRead: 0, cacheWrite: 0, oneShot: { calls: 0, cacheRead: 0, cacheWrite: 0 },
-    breaks: { compacted: none(), expired: none(), other: none() }, errors: {}, ends: {}, unmatched: 0, refused: 0, extraUsage: {},
+    breaks: { compacted: none(), expired: none(), other: none() }, errors: {}, ends: {}, unmatched: 0, refused: 0, extraUsage: 0,
     cost: { total: 0, pricedTurns: 0, unpricedTurns: 0 }, plan: {}, planAt: {}, worst: [],
   };
 }
@@ -628,7 +625,7 @@ export function addSession(all: AllSessions, name: string, s: TraceSummary): voi
   for (const [cause, n] of Object.entries(s.ends)) add(all.ends, WORD.test(cause) ? cause : '?', n);
   all.unmatched += s.toolUse.unmatched;
   all.refused += s.toolUse.refused;
-  for (const [how, n] of Object.entries(s.extraUsage)) add(all.extraUsage, how, n);
+  all.extraUsage += s.extraUsage;
   for (const key of ['total', 'pricedTurns', 'unpricedTurns'] as const) all.cost[key] += s.cost[key];
   for (const window of ['fiveHourPercent', 'weekPercent'] as const) {
     const percent = s.plan[window], at = s.planAt[window] ?? 0;

@@ -51,7 +51,7 @@ async function host(api: MockApi, proxy: string, expired: boolean) {
     import { claudeModel } from ${src('models.ts')};
     import { normalizeContext } from ${JSON.stringify(import.meta.resolve('@earendil-works/pi-ai'))};
     const service = openClaudeService({ paths: ${JSON.stringify(made.paths)}, binary: async () => ${JSON.stringify(made.binary)},
-      settings: () => ({ claudeCodeContext: false, extraUsage: 'allow', webTools: true, contextWindow: '400k' }) });
+      settings: () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k' }) });
     const tools = [{ name: 'read_note', description: 'Read a note.', parameters: { type: 'object', properties: {} } }];
     const stream = service.streamSimple(claudeModel('claude-sonnet-5-5'), normalizeContext({ systemPrompt: 'You are pi.', messages: [{ role: 'user', content: 'go', timestamp: 1 }], tools }), { sessionId: 's1' });
     stream.result().then((m) => console.log(m.stopReason));

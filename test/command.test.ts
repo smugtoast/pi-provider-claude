@@ -332,7 +332,7 @@ test('logout also removes claude-stderr.log, the error output of a process that 
   assert.ok(!existsSync(alone.data));
 });
 
-test('status shows the version, the sign-in, the settings (defaults: context off, extra usage ask) and the data folder', async () => {
+test('status shows the version, the sign-in, the settings (defaults: context off) and the data folder', async () => {
   const paths = scratch();
   const owner = fakeOwner();
   const fake = fakeDeps();
@@ -340,7 +340,7 @@ test('status shows the version, the sign-in, the settings (defaults: context off
   placeBinary(paths);
   signIn(paths);
   assert.equal(await runCommand('claude-status', '', owner, paths, fake.deps), 0);
-  const settings = "Claude Code context: off (pi's system prompt replaces Claude Code's)\nExtra usage: ask (you are warned and asked; a yes holds for that pi session only)\n" +
+  const settings = "Claude Code context: off (pi's system prompt replaces Claude Code's)\n" +
     "Web tools: on (the model sees claude_web_search and claude_web_fetch; each call is a turn on your plan)\nWeb search: Claude Haiku 5.5, default effort\nWeb fetch: Claude Haiku 5.5, default effort\n" +
     "Context window: 400K (pi compacts the conversation near 400K tokens, Claude Code's default)\nTrace: off (nothing is recorded)\nIdle compaction: " + "200K (default: after about 50 minutes idle, a conversation over 200K tokens is summarized before its prompt cache expires)\n" +
     "API-equivalent cost: off (default: a turn shows no cost, as your subscription is billed by plan, not per token)";
@@ -355,10 +355,6 @@ test('status shows the version, the sign-in, the settings (defaults: context off
 // 7,401 vs 2,811 bytes, messages 1,882 vs 1,195), and the account email that Claude Code adds only with it on.
 const CONTEXT_ON = "on (Claude Code keeps its own system prompt and pi's is added to it: +4,590 bytes of system prompt and +687 bytes of messages in the first request, measured, and your account email is sent)";
 const CONTEXT_OFF = "off (pi's system prompt replaces Claude Code's)";
-const STRICT = 'strict (a turn billed to Extra Usage is stopped, never let through)';
-const ASK = 'ask (you are warned and asked; a yes holds for that pi session only)';
-const ALLOW = 'allow (a turn billed to Extra Usage goes on, with a warning every time)';
-const ALLOW_SESSION = 'allow-session (accept Extra Usage for this pi session only; the mode is kept)';
 const WEB_ON = 'on (the model sees claude_web_search and claude_web_fetch; each call is a turn on your plan)';
 const WEB_RUNS = (search = 'Claude Haiku 5.5, default effort', fetch = 'Claude Haiku 5.5, default effort') => [`Web search model and effort: ${search}`, `Web fetch model and effort: ${fetch}`];
 const WEB_OFF = 'off (the model does not see claude_web_search or claude_web_fetch)';
@@ -372,14 +368,14 @@ const IDLE_200K = '200K (default: after about 50 minutes idle, a conversation ov
 const IDLE_300K = '300K (after about 50 minutes idle, a conversation over 300K tokens is summarized before its prompt cache expires)';
 const API_COST_ON = "on (each turn's cost is its tokens at Anthropic's API list price for the same model: an estimate of what the API would charge, not what your subscription bills)";
 const API_COST_OFF = 'off (default: a turn shows no cost, as your subscription is billed by plan, not per token)';
-const menu = (context: string, extra: string, web: string, window = '400K', trace = 'off', idle = '200K', apiCost = 'off'): [string, string[]] =>
-  ['Claude settings', [`Claude Code context: ${context}`, `Extra usage: ${extra}`, `Web tools: ${web}`, `Context window: ${window}`, `Trace: ${trace}`, `Idle compaction: ${idle}`, `API-equivalent cost: ${apiCost}`, 'Done']];
+const menu = (context: string, web: string, window = '400K', trace = 'off', idle = '200K', apiCost = 'off'): [string, string[]] =>
+  ['Claude settings', [`Claude Code context: ${context}`, `Web tools: ${web}`, `Context window: ${window}`, `Trace: ${trace}`, `Idle compaction: ${idle}`, `API-equivalent cost: ${apiCost}`, 'Done']];
 
-test('settings: the menu shows each setting with its value (defaults: context off, extra usage ask, web on, window 400K) and Done ends it', async () => {
+test('settings: the menu shows each setting with its value (defaults: context off, web on, window 400K) and Done ends it', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
-  const owner = fakeOwner([], [], [7]);
+  const owner = fakeOwner([], [], [6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps, 'session-1'), 0);
-  assert.deepEqual(owner.menus, [menu('off', 'ask', 'on')]);
+  assert.deepEqual(owner.menus, [menu('off', 'on')]);
   assert.deepEqual(owner.printed, []);
   assert.equal(existsSync(join(paths.data, 'settings.json')), false, 'nothing is saved');
   // A cancel of the menu ends it too.
@@ -391,80 +387,33 @@ test('settings: the menu shows each setting with its value (defaults: context of
 test('settings: Claude Code context is switched and saved, and the menu comes back with the new value', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   // context → on, context → off, Done.
-  const owner = fakeOwner([], [], [0, 0, 0, 1, 7]);
+  const owner = fakeOwner([], [], [0, 0, 0, 1, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
   assert.deepEqual(owner.menus, [
-    menu('off', 'ask', 'on'), ['Claude Code context', [CONTEXT_ON, CONTEXT_OFF]],
-    menu('on', 'ask', 'on'), ['Claude Code context', [CONTEXT_ON, CONTEXT_OFF]],
-    menu('off', 'ask', 'on'),
+    menu('off', 'on'), ['Claude Code context', [CONTEXT_ON, CONTEXT_OFF]],
+    menu('on', 'on'), ['Claude Code context', [CONTEXT_ON, CONTEXT_OFF]],
+    menu('off', 'on'),
   ]);
   assert.deepEqual(owner.printed, [
     `Claude Code context: on (Claude Code keeps its own system prompt and pi's is added to it); it applies from the next Claude turn.`,
     `Claude Code context: ${CONTEXT_OFF}; it applies from the next Claude turn.`,
   ]);
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
+  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
   assert.equal(statSync(join(paths.data, 'settings.json')).mode & 0o777, 0o600);
-});
-
-test('settings: Extra usage sets strict, ask or allow without touching the other settings and clears past declines', async () => {
-  const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
-  let changed = 0;
-  const deps = { ...fakeDeps().deps, extraUsageChanged: () => { changed++; } };
-  // context → on, extra usage → strict, extra usage → allow, Done.
-  const owner = fakeOwner([], [], [0, 0, 1, 0, 1, 2, 7]);
-  assert.equal(await runCommand('claude-settings', '', owner, paths, deps), 0);
-  assert.deepEqual(owner.menus[3], ['Extra usage', [STRICT, ASK, ALLOW]], 'no allow-session without a session to accept it for');
-  assert.deepEqual(owner.menus.at(-1), menu('on', 'allow', 'on'));
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: true, extraUsage: 'allow', webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
-  assert.equal(changed, 2);
-  assert.deepEqual(owner.printed.slice(1), [
-    `Extra usage: ${STRICT}; it applies from the next Claude turn.`,
-    `Extra usage: ${ALLOW}; it applies from the next Claude turn.`,
-  ]);
-  writeFileSync(join(paths.data, 'settings.json'), '{"extraUsage":"sometimes"}');
-  assert.equal(readClaudeSettings(paths.data).extraUsage, 'ask', 'an unknown mode reads as the default');
-});
-
-test('settings: choosing the Extra usage mode it already has saves it and clears declines, but is not a change of mode', async () => {
-  const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
-  const calls: boolean[] = [];
-  const deps = { ...fakeDeps().deps, extraUsageChanged: (changed: boolean) => { calls.push(changed); } };
-  // extra usage → ask (the default), extra usage → strict, extra usage → strict again, Done.
-  const owner = fakeOwner([], [], [1, 1, 1, 0, 1, 0, 7]);
-  assert.equal(await runCommand('claude-settings', '', owner, paths, deps), 0);
-  assert.deepEqual(calls, [false, true, false], 'only the change from ask to strict is a change of mode');
-  assert.equal(readClaudeSettings(paths.data).extraUsage, 'strict');
-  assert.deepEqual(owner.printed, [
-    `Extra usage: ${ASK}; it applies from the next Claude turn.`,
-    `Extra usage: ${STRICT}; it applies from the next Claude turn.`,
-    `Extra usage: ${STRICT}; it applies from the next Claude turn.`,
-  ]);
-});
-
-test('settings: allow-session accepts Extra Usage for the current pi session only, in memory', async () => {
-  const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
-  const allowed: string[] = [];
-  const deps = { ...fakeDeps().deps, allowSession: (s: string) => allowed.push(s) };
-  const owner = fakeOwner([], [], [1, 3, 7]);
-  assert.equal(await runCommand('claude-settings', '', owner, paths, deps, 'session-1'), 0);
-  assert.deepEqual(owner.menus[1], ['Extra usage', [STRICT, ASK, ALLOW, ALLOW_SESSION]]);
-  assert.deepEqual(allowed, ['session-1']);
-  assert.equal(existsSync(join(paths.data, 'settings.json')), false, 'nothing is saved');
-  assert.deepEqual(owner.printed, ['Extra Usage is accepted for this pi session only, from the next Claude turn.']);
 });
 
 test('settings: Web tools are switched at once without touching the other settings', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   const changes: boolean[] = [];
   const deps = { ...fakeDeps().deps, webToolsChanged: (on: boolean) => { changes.push(on); } };
-  // extra usage → strict, web → off, web → on, Done.
-  const owner = fakeOwner([], [], [1, 0, 2, 1, 2, 0, 7]);
+  // web → off, web → on, Done.
+  const owner = fakeOwner([], [], [1, 1, 1, 0, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, deps), 0);
-  assert.deepEqual(owner.menus[3], ['Web tools', [WEB_ON, WEB_OFF, ...WEB_RUNS()]]);
-  assert.deepEqual(owner.menus[4], menu('off', 'strict', 'off'));
+  assert.deepEqual(owner.menus[1], ['Web tools', [WEB_ON, WEB_OFF, ...WEB_RUNS()]]);
+  assert.deepEqual(owner.menus[2], menu('off', 'off'));
   assert.deepEqual(changes, [false, true]);
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, extraUsage: 'strict', webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
-  assert.deepEqual(owner.printed.slice(1), [`Web tools: ${WEB_OFF}; it applies now.`, `Web tools: ${WEB_ON}; it applies now.`]);
+  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
+  assert.deepEqual(owner.printed, [`Web tools: ${WEB_OFF}; it applies now.`, `Web tools: ${WEB_ON}; it applies now.`]);
 });
 
 test('settings: Context window is switched between 400K and 1M at once without touching the other settings', async () => {
@@ -472,12 +421,12 @@ test('settings: Context window is switched between 400K and 1M at once without t
   const windows: string[] = [];
   const deps = { ...fakeDeps().deps, contextWindowChanged: (w: string) => { windows.push(w); } };
   // web → off, window → 1M, window → 400K, Done.
-  const owner = fakeOwner([], [], [2, 1, 3, 1, 3, 0, 7]);
+  const owner = fakeOwner([], [], [1, 1, 2, 1, 2, 0, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, deps), 0);
   assert.deepEqual(owner.menus[3], ['Context window', [WINDOW_400K, WINDOW_1M]]);
-  assert.deepEqual(owner.menus[4], menu('off', 'ask', 'off', '1M'));
+  assert.deepEqual(owner.menus[4], menu('off', 'off', '1M'));
   assert.deepEqual(windows, ['1m', '400k']);
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, extraUsage: 'ask', webTools: false, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
+  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, webTools: false, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
   assert.deepEqual(owner.printed.slice(1), [`Context window: ${WINDOW_1M}; it applies now.`, `Context window: ${WINDOW_400K}; it applies now.`]);
   writeFileSync(join(paths.data, 'settings.json'), '{"contextWindow":"2m"}');
   assert.equal(readClaudeSettings(paths.data).contextWindow, '400k', 'an unknown window reads as the default');
@@ -486,9 +435,9 @@ test('settings: Context window is switched between 400K and 1M at once without t
 test('settings: a cancelled choice of a value changes nothing and shows the menu again', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   const changes: boolean[] = [];
-  const owner = fakeOwner([], [], [2, null, 0, null, 1, null, 3, null, 4, null, 5, null, 6, null, 7]);
+  const owner = fakeOwner([], [], [1, null, 0, null, 2, null, 3, null, 4, null, 5, null, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, { ...fakeDeps().deps, webToolsChanged: (on) => { changes.push(on); } }), 0);
-  assert.equal(owner.menus.filter(([title]) => title === 'Claude settings').length, 8);
+  assert.equal(owner.menus.filter(([title]) => title === 'Claude settings').length, 7);
   assert.deepEqual(owner.printed, []);
   assert.deepEqual(changes, []);
   assert.equal(existsSync(join(paths.data, 'settings.json')), false);
@@ -497,26 +446,26 @@ test('settings: a cancelled choice of a value changes nothing and shows the menu
 test('settings: Trace is switched on and off and saved without touching the other settings, and it applies from the next turn', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   // web → off, trace → on, trace → off, trace → on, Done.
-  const owner = fakeOwner([], [], [2, 1, 4, 0, 4, 1, 4, 0, 7]);
+  const owner = fakeOwner([], [], [1, 1, 3, 0, 3, 1, 3, 0, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
   assert.deepEqual(owner.menus[3], ['Trace', [TRACE_ON, TRACE_OFF]]);
-  assert.deepEqual(owner.menus[4], menu('off', 'ask', 'off', '400K', 'on'));
-  assert.deepEqual(owner.menus.at(-1), menu('off', 'ask', 'off', '400K', 'on'));
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, extraUsage: 'ask', webTools: false, contextWindow: '400k', trace: true, idleCompaction: '200k', apiCost: false });
+  assert.deepEqual(owner.menus[4], menu('off', 'off', '400K', 'on'));
+  assert.deepEqual(owner.menus.at(-1), menu('off', 'off', '400K', 'on'));
+  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, webTools: false, contextWindow: '400k', trace: true, idleCompaction: '200k', apiCost: false });
   assert.deepEqual(owner.printed.slice(1), [`Trace: ${TRACE_ON}; it applies from the next Claude turn.`, `Trace: ${TRACE_OFF}; it applies from the next Claude turn.`, `Trace: ${TRACE_ON}; it applies from the next Claude turn.`]);
 });
 
 test('settings: Idle compaction is off, 100K, 200K (the default) or 300K, saved without touching the other settings, and it applies from the end of the next turn', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   // web → off, idle → 100K, idle → off, idle → 300K, idle → 200K, Done.
-  const owner = fakeOwner([], [], [2, 1, 5, 1, 5, 0, 5, 3, 5, 2, 7]);
+  const owner = fakeOwner([], [], [1, 1, 4, 1, 4, 0, 4, 3, 4, 2, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
   assert.deepEqual(owner.menus[3], ['Idle compaction', [IDLE_OFF, IDLE_100K, IDLE_200K, IDLE_300K]]);
-  assert.deepEqual(owner.menus[4], menu('off', 'ask', 'off', '400K', 'off', '100K'));
-  assert.deepEqual(owner.menus[6], menu('off', 'ask', 'off', '400K', 'off', 'off'));
-  assert.deepEqual(owner.menus[8], menu('off', 'ask', 'off', '400K', 'off', '300K'));
-  assert.deepEqual(owner.menus.at(-1), menu('off', 'ask', 'off', '400K', 'off', '200K'));
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, extraUsage: 'ask', webTools: false, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
+  assert.deepEqual(owner.menus[4], menu('off', 'off', '400K', 'off', '100K'));
+  assert.deepEqual(owner.menus[6], menu('off', 'off', '400K', 'off', 'off'));
+  assert.deepEqual(owner.menus[8], menu('off', 'off', '400K', 'off', '300K'));
+  assert.deepEqual(owner.menus.at(-1), menu('off', 'off', '400K', 'off', '200K'));
+  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, webTools: false, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false });
   assert.deepEqual(owner.printed.slice(1), [IDLE_100K, IDLE_OFF, IDLE_300K, IDLE_200K].map((text) => `Idle compaction: ${text}; it applies from the end of the next turn.`));
   assert.equal(JSON.parse(readFileSync(join(paths.data, 'settings.json'), 'utf8')).idleCompaction, '200k');
   assert.equal(statSync(join(paths.data, 'settings.json')).mode & 0o777, 0o600);
@@ -525,13 +474,13 @@ test('settings: Idle compaction is off, 100K, 200K (the default) or 300K, saved 
 test('settings: API-equivalent cost is off by default, switched on and off and saved without touching the other settings, and it applies from the next turn', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   // web → off, cost → on, cost → off, cost → on, Done.
-  const owner = fakeOwner([], [], [2, 1, 6, 0, 6, 1, 6, 0, 7]);
+  const owner = fakeOwner([], [], [1, 1, 5, 0, 5, 1, 5, 0, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
   assert.deepEqual(owner.menus[3], ['API-equivalent cost', [API_COST_ON, API_COST_OFF]]);
-  assert.deepEqual(owner.menus[4], menu('off', 'ask', 'off', '400K', 'off', '200K', 'on'));
-  assert.deepEqual(owner.menus[6], menu('off', 'ask', 'off', '400K', 'off', '200K', 'off'));
-  assert.deepEqual(owner.menus.at(-1), menu('off', 'ask', 'off', '400K', 'off', '200K', 'on'));
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, extraUsage: 'ask', webTools: false, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: true });
+  assert.deepEqual(owner.menus[4], menu('off', 'off', '400K', 'off', '200K', 'on'));
+  assert.deepEqual(owner.menus[6], menu('off', 'off', '400K', 'off', '200K', 'off'));
+  assert.deepEqual(owner.menus.at(-1), menu('off', 'off', '400K', 'off', '200K', 'on'));
+  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: false, webTools: false, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: true });
   assert.deepEqual(owner.printed.slice(1), [API_COST_ON, API_COST_OFF, API_COST_ON].map((text) => `API-equivalent cost: ${text}; it applies from the next Claude turn.`));
   assert.equal(statSync(join(paths.data, 'settings.json')).mode & 0o777, 0o600);
   for (const text of [API_COST_ON, API_COST_OFF]) assert.match(text, /not per token|not what your subscription bills/, 'it says it is an estimate and not the subscription\'s bill');
@@ -544,7 +493,7 @@ test('settings: the web search and the web fetch each take their own model and e
   const sonnet = models.indexOf('Claude Sonnet 5.6'), fable = models.indexOf('Claude Fable 5.2'), haiku = models.indexOf('Claude Haiku 5.5 (default)');
   const efforts = ["default (no effort is sent: Claude Code's own for the model)", 'low', 'medium', 'high', 'xhigh', 'max'];
   // search → Sonnet 5.6 at high; fetch → Fable 5.2 at default; then a cancel at each step; search → Haiku at default; Done.
-  const owner = fakeOwner([], [], [2, 2, sonnet, 3, 2, 3, fable, 0, 2, 2, null, 2, 3, haiku, null, 2, 2, haiku, 0, 7]);
+  const owner = fakeOwner([], [], [1, 2, sonnet, 3, 1, 3, fable, 0, 1, 2, null, 1, 3, haiku, null, 1, 2, haiku, 0, 6]);
   const web = () => { const { webSearch, webFetch } = readClaudeSettings(paths.data); return { webSearch, webFetch }; };
   const seen: unknown[] = [];
   const choose = owner.choose;
@@ -564,7 +513,7 @@ test('settings: a model that takes no effort is saved without asking for one', a
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
   writeLearnedModels(paths.data, [{ value: 'x', resolvedModel: 'claude-nova-1', description: 'Nova 1 · x', supportedEffortLevels: [], supportsThinkingOff: false }]);
   const nova = claudeModels(1_000_000).length;
-  const owner = fakeOwner([], [], [2, 3, nova, 7]);
+  const owner = fakeOwner([], [], [1, 3, nova, 6]);
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
   assert.deepEqual(owner.menus.map(([title]) => title), ['Claude settings', 'Web tools', 'Web fetch model', 'Claude settings']);
   assert.deepEqual(readClaudeSettings(paths.data).webFetch, { model: 'claude-nova-1' });
@@ -577,7 +526,7 @@ test('settings without a UI prints the settings and asks nothing', async () => {
   const printed = owner.printed;
   assert.equal(await runCommand('claude-settings', '', owner, paths, fakeDeps().deps), 0);
   assert.deepEqual(printed, [
-    `Claude Code context: ${CONTEXT_OFF}\nExtra usage: ${ASK}\nWeb tools: ${WEB_ON}\nWeb search: Claude Haiku 5.5, default effort\nWeb fetch: Claude Haiku 5.5, default effort\nContext window: ${WINDOW_400K}\nTrace: ${TRACE_OFF}\nIdle compaction: ${IDLE_200K}\nAPI-equivalent cost: ${API_COST_OFF}\nRun /claude-settings in pi's interactive UI to change them.`,
+    `Claude Code context: ${CONTEXT_OFF}\nWeb tools: ${WEB_ON}\nWeb search: Claude Haiku 5.5, default effort\nWeb fetch: Claude Haiku 5.5, default effort\nContext window: ${WINDOW_400K}\nTrace: ${TRACE_OFF}\nIdle compaction: ${IDLE_200K}\nAPI-equivalent cost: ${API_COST_OFF}\nRun /claude-settings in pi's interactive UI to change them.`,
   ]);
 });
 
@@ -679,11 +628,11 @@ test('a truncated trace is reported, and unreadable lines are counted', async ()
 
 test('Trace stays on in settings.json when another setting is changed in /claude-settings', async () => {
   const paths = dataPaths(join(tempDir('ppc-command-'), 'data'));
-  // Trace → on, Done; then, in a later menu, Web tools → off, Context window → 1M, Extra usage → strict, Context → on, Done.
-  assert.equal(await runCommand('claude-settings', '', fakeOwner([], [], [4, 0, 7]), paths, fakeDeps().deps), 0);
+  // Trace → on, Done; then, in a later menu, Web tools → off, Context window → 1M, Context → on, Done.
+  assert.equal(await runCommand('claude-settings', '', fakeOwner([], [], [3, 0, 6]), paths, fakeDeps().deps), 0);
   assert.equal(readClaudeSettings(paths.data).trace, true);
-  assert.equal(await runCommand('claude-settings', '', fakeOwner([], [], [2, 1, 3, 1, 1, 0, 0, 0, 7]), paths, fakeDeps().deps), 0);
-  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: true, extraUsage: 'strict', webTools: false, contextWindow: '1m', trace: true, idleCompaction: '200k', apiCost: false });
+  assert.equal(await runCommand('claude-settings', '', fakeOwner([], [], [1, 1, 2, 1, 0, 0, 6]), paths, fakeDeps().deps), 0);
+  assert.deepEqual(readClaudeSettings(paths.data), { claudeCodeContext: true, webTools: false, contextWindow: '1m', trace: true, idleCompaction: '200k', apiCost: false });
   assert.equal(JSON.parse(readFileSync(join(paths.data, 'settings.json'), 'utf8')).trace, true, 'as saved on disk');
 });
 
@@ -746,7 +695,7 @@ test('/claude-trace all merges every session\'s trace, each summarized on its ow
     'Failed turns: 1 (api-error 1)',
     'Process ends: idle-timeout 2, ? 1',
     'Tool calls: 1 without a result, 2 refused',
-    'Extra Usage: 1 response billed (ask accepted 1)',
+    'Extra Usage: 1 response billed',
     'API-equivalent cost: $1.5 over 1 turn (6 not priced)',
     'Plan used at the last report: 5 hours 55%, week 10%',
     'Sessions with the most tokens lost to other breaks:',

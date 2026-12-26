@@ -15,7 +15,7 @@ import { fakeInstall, pinnedBinary, sealNetwork } from './claude.ts';
 import { startMockApi, type Captured, type MockApi, type Reply } from './mock-api.ts';
 import { READ_NOTE, start, type Started } from './native.ts';
 
-const SETTINGS: ClaudeSettings = { claudeCodeContext: false, extraUsage: 'allow', webTools: true, contextWindow: '400k' };
+const SETTINGS: ClaudeSettings = { claudeCodeContext: false, webTools: true, contextWindow: '400k' };
 const MODEL = claudeModel('claude-sonnet-5-5')!;
 const SYSTEM = 'You are pi, a coding agent. MIXED-THINKING-SYSTEM-MARKER';
 const TOOL = { name: 'read_note', description: 'Read a note by name.', parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } };

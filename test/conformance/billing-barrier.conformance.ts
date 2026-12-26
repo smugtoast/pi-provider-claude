@@ -2,7 +2,7 @@
 // tools, `settle` (src/provider/provider.ts) sends Claude Code a control request (`mcp_status`) and stops waiting for the
 // billing report (`rate_limit_event`) when the control response arrives: it relies on Claude Code writing the report to stdout
 // BEFORE it answers the request (226 of 226 on 2.1.352). If a Claude Code update answers first, a billed answer could reach pi,
-// and its tools run, before the Extra Usage guard saw the report.
+// and its tools run, before the extension saw the report.
 //
 // This case sends the request as the provider does (when `message_stop` is read) while the answer is billed to Extra Usage,
 // so Claude Code writes a `rate_limit_event`, and reads the process's stdout lines in the order Claude Code wrote them.
@@ -78,7 +78,7 @@ test('after a billed message that calls a tool, Claude Code writes the rate_limi
     assert.ok(report > stop, `round ${round}: Claude Code wrote no rate_limit_event after the message_stop of a billed answer (${lines.slice(stop).join(', ')})`);
     assert.ok(report < response,
       `round ${round}: Claude Code answered the control request BEFORE it wrote the rate_limit_event (${lines.slice(stop).join(', ')}). ` +
-      'The billing wait in `settle` (src/provider/provider.ts) ends at that answer, so a billed answer could reach pi before the Extra Usage guard saw its report. ' +
+      'The billing wait in `settle` (src/provider/provider.ts) ends at that answer, so a billed answer could reach pi before the extension saw its report. ' +
       'Change `settle` to end the wait on something Claude Code writes after the report (another control request, or the first tools/call), or go back to waiting BILLING_WAIT_MS alone; then update this case and docs/plan-usage-and-cost.md.');
   }
 });

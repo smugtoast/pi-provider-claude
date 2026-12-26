@@ -237,19 +237,13 @@ test('process ends: the age and calls of the processes that said, and the memory
 
 // ---- 7. Extra Usage ----
 
-test('extra usage: each billed response is counted by mode and decision', () => {
+test('extra usage: the responses billed to it are counted, those of an older trace that names a mode included', () => {
   const trace = join(
-    line('2026-12-14T06:00:00.000Z', 'extra-usage', { process: 'aaaaaaaa', mode: 'strict', decision: 'blocked' }),
+    line('2026-12-14T06:00:00.000Z', 'extra-usage', { process: 'aaaaaaaa' }),
     line('2026-12-14T06:10:00.000Z', 'extra-usage', { process: 'aaaaaaaa', mode: 'ask', decision: 'accepted' }),
-    line('2026-12-14T06:11:00.000Z', 'extra-usage', { process: 'aaaaaaaa', mode: 'ask', decision: 'allowed' }),
-    line('2026-12-14T06:12:00.000Z', 'extra-usage', { process: 'aaaaaaaa', mode: 'ask', decision: 'allowed', late: true }),
-    line('2026-12-14T06:13:00.000Z', 'extra-usage', { process: 'aaaaaaaa', mode: 'Secret Text!', decision: 'declined' }),
   );
-  const s = summarizeTrace(trace);
-  assert.deepEqual(s.extraUsage, { 'strict blocked': 1, 'ask accepted': 1, 'ask allowed': 2, '? declined': 1 });
-  const out = text(trace);
-  assert.match(out, /^Extra Usage: 5 responses billed \(strict blocked 1, ask accepted 1, ask allowed 2, \? declined 1\)$/m);
-  assert.ok(!out.includes('Secret'));
+  assert.equal(summarizeTrace(trace).extraUsage, 2);
+  assert.match(text(trace), /^Extra Usage: 2 responses billed$/m);
   assert.ok(!text(join(turn('2026-12-14T06:00:00.000Z'))).includes('Extra Usage'));
 });
 

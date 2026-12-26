@@ -7,12 +7,6 @@ import { EFFORT_LEVELS, MODEL_ID, type Effort } from './models.ts';
 export interface ClaudeSettings {
   /** Keep Claude Code's own system prompt and add pi's to it, instead of replacing it (default false: pi's replaces it). */
   claudeCodeContext: boolean;
-  /**
-   * What a turn does when Claude Code reports it is billed to Extra Usage (usage credits) instead of the plan:
-   * `strict` stops it; `ask` (default) asks the owner, and a yes allows it for that pi session only; `allow` lets it
-   * through with a warning every time.
-   */
-  extraUsage: ExtraUsageMode;
   /** Whether the model sees the web tools, `claude_web_search` and `claude_web_fetch` (default true). */
   webTools: boolean;
   /**
@@ -69,26 +63,41 @@ export type IdleCompaction = (typeof IDLE_COMPACTIONS)[number];
 export const IDLE_COMPACTION_TOKENS: Record<Exclude<IdleCompaction, 'off'>, number> = { '100k': 100_000, '200k': 200_000, '300k': 300_000 };
 const idleCompaction = (value: unknown): IdleCompaction => (IDLE_COMPACTIONS as readonly unknown[]).includes(value) ? value as IdleCompaction : '200k';
 
-export const EXTRA_USAGE_MODES = ['strict', 'ask', 'allow'] as const;
-export type ExtraUsageMode = (typeof EXTRA_USAGE_MODES)[number];
-
-const mode = (value: unknown): ExtraUsageMode => (EXTRA_USAGE_MODES as readonly unknown[]).includes(value) ? value as ExtraUsageMode : 'ask';
-
 const FILE = 'settings.json';
 
 /** The settings in `dataDir`; missing or unreadable settings are the defaults. */
 export function readClaudeSettings(dataDir: string): ClaudeSettings {
   try {
     const saved = JSON.parse(readFileSync(join(dataDir, FILE), 'utf8'));
-    return { claudeCodeContext: saved?.claudeCodeContext === true, extraUsage: mode(saved?.extraUsage), webTools: saved?.webTools !== false, contextWindow: contextWindow(saved?.contextWindow), trace: saved?.trace === true, idleCompaction: idleCompaction(saved?.idleCompaction), apiCost: saved?.apiCost === true, ...webRuns(saved) };
+    return { claudeCodeContext: saved?.claudeCodeContext === true, webTools: saved?.webTools !== false, contextWindow: contextWindow(saved?.contextWindow), trace: saved?.trace === true, idleCompaction: idleCompaction(saved?.idleCompaction), apiCost: saved?.apiCost === true, ...webRuns(saved) };
   } catch {
-    return { claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false };
+    return { claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: false, idleCompaction: '200k', apiCost: false };
   }
 }
 
 /** Saves the settings in `dataDir` (which must exist), readable by the owner only. */
-export function writeClaudeSettings(dataDir: string, settings: Pick<ClaudeSettings, 'claudeCodeContext' | 'extraUsage'> & Partial<Pick<ClaudeSettings, 'webTools' | 'contextWindow' | 'trace' | 'idleCompaction' | 'apiCost' | 'webSearch' | 'webFetch'>>): void {
+export function writeClaudeSettings(dataDir: string, settings: Pick<ClaudeSettings, 'claudeCodeContext'> & Partial<Pick<ClaudeSettings, 'webTools' | 'contextWindow' | 'trace' | 'idleCompaction' | 'apiCost' | 'webSearch' | 'webFetch'>>): void {
+  save(dataDir, { claudeCodeContext: settings.claudeCodeContext, webTools: settings.webTools !== false, contextWindow: contextWindow(settings.contextWindow), trace: settings.trace === true, idleCompaction: idleCompaction(settings.idleCompaction), apiCost: settings.apiCost === true, ...webRuns(settings) });
+}
+
+function save(dataDir: string, saved: object): void {
   const temp = join(dataDir, `.${FILE}.${process.pid}`);
-  writeFileSync(temp, JSON.stringify({ claudeCodeContext: settings.claudeCodeContext, extraUsage: settings.extraUsage, webTools: settings.webTools !== false, contextWindow: contextWindow(settings.contextWindow), trace: settings.trace === true, idleCompaction: idleCompaction(settings.idleCompaction), apiCost: settings.apiCost === true, ...webRuns(settings) }) + '\n', { mode: 0o600 });
+  writeFileSync(temp, JSON.stringify(saved) + '\n', { mode: 0o600 });
   renameSync(temp, join(dataDir, FILE));
+}
+
+/**
+ * The `extraUsage` mode an earlier version saved, when it stopped or asked (`strict` or `ask`). The key is taken out of the
+ * file, except for one of those with `keep`: the caller could not be sure the owner sees it.
+ */
+export function formerExtraUsage(dataDir: string, keep: boolean): 'strict' | 'ask' | undefined {
+  try {
+    const { extraUsage, ...rest } = JSON.parse(readFileSync(join(dataDir, FILE), 'utf8'));
+    if (extraUsage === undefined) return undefined;
+    const stopped = extraUsage === 'strict' || extraUsage === 'ask' ? extraUsage : undefined;
+    if (!stopped || !keep) try { save(dataDir, rest); } catch { /* told again next time */ }
+    return stopped;
+  } catch {
+    return undefined;
+  }
 }

@@ -10,7 +10,7 @@ import { scratch } from './fixtures/scratch.ts';
 
 test('the trace file is named after the sanitized session id, or no-session, in a 0700 folder with 0600 files', () => {
   const paths = dataPaths(join(scratch('ppc-trace-'), 'data'));
-  const trace = openTrace(paths, () => ({ claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k', trace: true }));
+  const trace = openTrace(paths, () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true }));
   trace.at('2026-12-14T06-23_abc')('turn', { messages: 1 });
   trace.at('../../evil/..\\x')('turn', {});
   trace.at(undefined)('turn', {});
@@ -28,7 +28,7 @@ test('the trace file is named after the sanitized session id, or no-session, in 
 
 test('with the trace off nothing is written, and short hashes are 12 hex characters of a sha256', () => {
   const paths = dataPaths(join(scratch('ppc-trace-'), 'data'));
-  const trace = openTrace(paths, () => ({ claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k' }), {});
+  const trace = openTrace(paths, () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k' }), {});
   trace.at('s')('turn', {});
   assert.equal(existsSync(paths.traceDir), false);
   assert.match(trace.hash('anything'), /^[0-9a-f]{12}$/);
@@ -38,7 +38,7 @@ test('with the trace off nothing is written, and short hashes are 12 hex charact
 
 test('an environment with PI_PROVIDER_CLAUDE_TRACE=1 turns it on whatever the setting says', () => {
   const paths = dataPaths(join(scratch('ppc-trace-'), 'data'));
-  const off = () => ({ claudeCodeContext: false, extraUsage: 'ask' as const, webTools: true, contextWindow: '400k' as const, trace: false });
+  const off = () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k' as const, trace: false });
   openTrace(paths, off, { PI_PROVIDER_CLAUDE_TRACE: '0' }).at('s')('turn', {});
   assert.equal(existsSync(paths.traceDir), false);
   openTrace(paths, off, { PI_PROVIDER_CLAUDE_TRACE: '1' }).at('s')('turn', {});
@@ -47,7 +47,7 @@ test('an environment with PI_PROVIDER_CLAUDE_TRACE=1 turns it on whatever the se
 
 test('ids that sanitize to the same name, or are too long, get different files; safe ids keep their plain name', () => {
   const paths = dataPaths(join(scratch('ppc-trace-'), 'data'));
-  const trace = openTrace(paths, () => ({ claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k', trace: true }));
+  const trace = openTrace(paths, () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true }));
   const long = 'x'.repeat(130);
   const ids = ['a_b', 'a/b', 'a\\b', 'a b', 'no-session', long, `${long}y`];
   for (const id of ids) trace.at(id)('turn', { id });
@@ -65,7 +65,7 @@ test('ids that sanitize to the same name, or are too long, get different files; 
 
 // ---- retention and size.
 
-const ON = () => ({ claudeCodeContext: false, extraUsage: 'ask' as const, webTools: true, contextWindow: '400k' as const, trace: true });
+const ON = () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k' as const, trace: true });
 const DAY = 24 * 3600_000;
 const events = (file: string) => readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l));
 
@@ -83,7 +83,7 @@ test('opening the trace deletes files not written for more than 7 days, by mtime
   const old = oldFile(paths, 'old.jsonl', 7 * DAY + 60_000);
   const edge = oldFile(paths, 'recent.jsonl', 7 * DAY - 3600_000);
   const fresh = oldFile(paths, 'fresh.jsonl', 1000);
-  openTrace(paths, () => ({ claudeCodeContext: false, extraUsage: 'ask', webTools: true, contextWindow: '400k' }), {});
+  openTrace(paths, () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k' }), {});
   assert.deepEqual([existsSync(old), existsSync(edge), existsSync(fresh)], [false, true, true], 'also with the trace off, which writes nothing');
   assert.deepEqual(readdirSync(paths.traceDir).sort(), ['fresh.jsonl', 'recent.jsonl']);
 });

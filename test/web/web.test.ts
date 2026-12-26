@@ -22,8 +22,7 @@ function withRun(answer: () => Promise<string>) {
 test('search runs once with only WebSearch on Haiku, required, and answers its results', async () => {
   const { web, runs } = withRun(async () => `Here:\n${JSON.stringify([result(1), result(2)])}`);
   const signal = new AbortController().signal;
-  const onBilled = async () => {};
-  assert.deepEqual(await web.search('node lts', { signal, onBilled }), [result(1), result(2)]);
+  assert.deepEqual(await web.search('node lts', { signal }), [result(1), result(2)]);
   assert.equal(runs.length, 1);
   assert.equal(WEB_MODEL, 'claude-haiku-5-5');
   assert.equal(runs[0].model, WEB_MODEL);
@@ -33,7 +32,6 @@ test('search runs once with only WebSearch on Haiku, required, and answers its r
   assert.match(runs[0].system, /only a JSON array of at most 8 results/);
   assert.equal(runs[0].prompt, 'Search the web once for: node lts');
   assert.equal(runs[0].signal, signal, 'pi\'s abort reaches the run');
-  assert.equal(runs[0].onBilled, onBilled, 'the usage-credit guard reaches the run');
 });
 
 test('search: a run failure passes through with its kind, an answer without results fails, an empty array is no results', async () => {
@@ -181,39 +179,15 @@ test('a slot is free again after a failed run, so failures do not shrink the cap
   await Promise.all(again);
 });
 
-test('a waiting call runs its check as it leaves the queue: a refusal fails it without a run, and its slot goes on to the next', async () => {
-  const g = gated(createLimiter(4));
-  const first = Array.from({ length: 4 }, (_, n) => g.web.fetch(pageUrl(n)));
-  let checked = 0;
-  const refused = g.web.fetch(pageUrl(4), undefined, { beforeStart: () => { checked++; throw new ClaudeRunError('billing', 'the session is blocked'); } });
-  const refusedResult = refused.then(() => 'ran', (e: Error) => e);
-  const ok = g.web.fetch(pageUrl(5), undefined, { beforeStart: () => { checked++; } });
-  await g.tick();
-  assert.equal(checked, 0, 'it is not checked while it waits');
-  await g.end();
-  await g.tick();
-  const error = (await refusedResult) as ClaudeRunError;
-  assert.ok(error instanceof ClaudeRunError && error.kind === 'billing' && error.message === 'the session is blocked');
-  assert.equal(g.running(), 4, 'the refused call gave its slot to the next');
-  assert.equal(g.started.at(-1), promptOf(5));
-  assert.equal(checked, 2);
-  while (g.pending()) await g.end();
-  await Promise.all([...first, ok]);
-  assert.ok(!g.started.includes(promptOf(4)));
-});
-
 test('a single call behaves as before: it starts at once with its options and the run\'s answer or error passes through', async () => {
   const seen: ClaudeRun[] = [];
   const web = webRequests(async (run) => { seen.push(run); return 'answer'; });
   const signal = new AbortController().signal;
   const onUsage = () => {};
-  let checked = 0;
-  assert.equal(await web.fetch(pageUrl(1), 'q', { signal, onUsage, beforeStart: () => { checked++; } }), 'answer');
+  assert.equal(await web.fetch(pageUrl(1), 'q', { signal, onUsage }), 'answer');
   assert.equal(seen[0].signal, signal);
   assert.equal(seen[0].onUsage, onUsage);
   assert.equal(seen[0].timeoutMs, 90_000);
-  assert.ok(!('beforeStart' in seen[0]), 'the check is not a run option');
-  assert.equal(checked, 0, 'a call that did not wait was checked before it was made');
   await assert.rejects(webRequests(async () => { throw new ClaudeRunError('limit', 'usage limit'); }).fetch(pageUrl(1)),
     (e: unknown) => e instanceof ClaudeRunError && e.kind === 'limit' && e.message === 'usage limit');
 });

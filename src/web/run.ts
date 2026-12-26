@@ -4,12 +4,12 @@
 // Nothing else of Claude Code is on: no settings, MCP servers, memory, skills or session file, and with the Claude Code
 // context setting off, no account email.
 //
-// It reads Claude Code's events as they come, so a request billed to Extra Usage reaches the same
-// usage-credit guard as a conversation turn (see billing.ts) while it runs, and a refusal stops it at once.
+// It reads Claude Code's events as they come, so a report of Extra Usage is told as a
+// conversation turn's is (see billing.ts) whatever becomes of the run, and a refusal stops it at once.
 import { spawn } from 'node:child_process';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { billedToExtraUsage, classifiedMessage, EXTRA_USAGE_REJECTION, limitMessage, type RateLimitInfo } from '../billing.ts';
+import { classifiedMessage, EXTRA_USAGE_REJECTION, limitMessage, type RateLimitInfo } from '../billing.ts';
 import type { Usage } from '@earendil-works/pi-ai';
 import { isNotLoggedIn, NOT_SIGNED_IN } from '../account.ts';
 import { claudeEnv, type DataPaths } from '../env.ts';
@@ -28,11 +28,6 @@ export interface ClaudeRun {
   requireTool?: string;
   timeoutMs?: number;
   signal?: AbortSignal;
-  /**
-   * Called once when Claude Code reports the request is billed to Extra Usage; it throws to stop the run. The run waits
-   * for it before answering, even when Claude Code finished first.
-   */
-  onBilled?: (signal?: AbortSignal, info?: RateLimitInfo) => Promise<void>;
   /** Given the run's tokens, from Claude Code's result event, when it reports them. */
   onUsage?: (usage: Usage) => void;
 }
@@ -114,8 +109,6 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
         let pending = '';
         let size = 0;
         let settled = false;
-        let guarded: Promise<void> = Promise.resolve();
-        let billed = false;
         const finish = (error?: Error) => {
           if (settled) return;
           settled = true;
@@ -137,11 +130,6 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
           if (e?.type === 'rate_limit_event') {
             try { onRateLimit?.(e.rate_limit_info ?? {}, run.model); } catch { /* a listener never breaks a run */ }
           }
-          if (e?.type === 'rate_limit_event' && !billed && run.onBilled && billedToExtraUsage(e.rate_limit_info ?? {})) {
-            billed = true;
-            // Claude Code keeps going while the guard (and the owner) decides; a refusal stops it.
-            guarded = run.onBilled(run.signal, e.rate_limit_info).catch((error: Error) => stop(new ClaudeRunError('billing', error.message)));
-          }
         };
         child.stdout!.setEncoding('utf8').on('data', (d: string) => {
           size += d.length;
@@ -156,12 +144,11 @@ export function claudeRunner(paths: DataPaths, binary: () => Promise<string>, cl
         child.on('close', (code) => {
           if (pending) onLine(pending);
           pending = '';
-          // A pending guard decides first, so its refusal is what the run ends with.
           if (code !== 0 && !events.some((e) => e?.type === 'result')) {
             const error = new ClaudeRunError(LIMIT.test(stderr) ? 'limit' : 'failed', `Claude Code exited with ${code}`);
-            return void guarded.then(() => finish(error));
+            return finish(error);
           }
-          void guarded.then(() => finish());
+          finish();
         });
         child.stdin!.end(run.prompt);
       });
