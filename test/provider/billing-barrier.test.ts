@@ -21,14 +21,14 @@ const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
 /** A service whose `claude` is the fake, following `script` (an entry's `statusDelayMs` and `statusReply` shape its `mcp_status` answer). */
-function setup(script: unknown[], extraUsage: 'strict' | 'allow' = 'allow') {
+function setup(script: unknown[], reports: unknown[] = []) {
   const root = mkdtempSync(join(tmpdir(), 'ppc-barrier-'));
   roots.push(root);
   const paths = dataPaths(join(root, 'data'));
   mkdirSync(paths.configDir, { recursive: true });
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
-  writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage });
-  const service = openClaudeService({ paths, binary: async () => FAKE });
+  writeClaudeSettings(paths.data, { claudeCodeContext: false });
+  const service = openClaudeService({ paths, binary: async () => FAKE, onRateLimit: (info) => { if (info.overageInUse) reports.push(info); } });
   const logFile = join(paths.configDir, 'log.jsonl');
   const log = (): any[] => jsonLines(logFile);
   return { service, log };
@@ -78,15 +78,14 @@ test('a message that calls tools ends the billing wait at the control response, 
   } finally { await env.service.close(); }
 });
 
-test('a billing report that comes before the control response still stops a billed answer before pi runs its tool', async () => {
-  const env = setup([{ statusDelayMs: 80, steps: [{ overageInUse: true, billingDelayMs: 40, toolCalls: [call] }, { text: 'never' }] }], 'strict');
+test('a billing report that comes before the control response is read before the turn ends, and the call goes to pi', async () => {
+  const reports: unknown[] = [];
+  const env = setup([{ statusDelayMs: 80, steps: [{ overageInUse: true, billingDelayMs: 40, toolCalls: [call] }, { text: 'never' }] }], reports);
   try {
     const r = await turn(env, [user('Fruit on my note?')]);
-    assert.equal(r.msg.stopReason, 'error');
-    assert.match(r.msg.errorMessage!, /billed to Extra Usage.*extra usage: strict/);
-    assert.deepEqual(r.msg.content, [], 'the billed tool call is not handed to pi');
+    assert.equal(r.msg.stopReason, 'toolUse', r.msg.errorMessage);
+    assert.equal(reports.length, 1);
     assert.equal(statusRequests(env).length, 1, 'the barrier was asked');
-    assert.deepEqual(env.log().filter((l) => l.kind === 'mcp-result'), [], 'no tool result reached Claude Code');
   } finally { await env.service.close(); }
 });
 
@@ -145,13 +144,13 @@ test('calls Claude Code answers itself send no control request: the turn waits f
   } finally { await env.service.close(); }
 });
 
-test('a billing report that comes before a late control response, within the ceiling, still stops a billed answer', async () => {
-  const env = setup([{ statusDelayMs: 150, steps: [{ overageInUse: true, billingDelayMs: 60, toolCalls: [call] }, { text: 'never' }] }], 'strict');
+test('a billing report that comes before a late control response, within the ceiling, is read before the turn ends', async () => {
+  const reports: unknown[] = [];
+  const env = setup([{ statusDelayMs: 150, steps: [{ overageInUse: true, billingDelayMs: 60, toolCalls: [call] }, { text: 'never' }] }], reports);
   try {
     const r = await turn(env, [user('Fruit on my note?')]);
-    assert.equal(r.msg.stopReason, 'error');
-    assert.match(r.msg.errorMessage!, /billed to Extra Usage/);
-    assert.deepEqual(r.msg.content, []);
-    assert.deepEqual(env.log().filter((l) => l.kind === 'mcp-result'), [], 'no tool result reached Claude Code');
+    assert.equal(r.msg.stopReason, 'toolUse', r.msg.errorMessage);
+    assert.equal(reports.length, 1);
+    assert.equal(statusRequests(env).length, 1, 'the barrier was asked');
   } finally { await env.service.close(); }
 });

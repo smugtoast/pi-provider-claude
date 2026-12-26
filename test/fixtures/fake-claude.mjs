@@ -5,7 +5,7 @@
 // The extension passes only a few variables through, so the fake finds its files in CLAUDE_CONFIG_DIR, which it always gets.
 // `script.json` there: an array of { match?: string, steps: Step[] }. The first entry whose `match` appears in the
 // system prompt is used; its position is kept in `script.json.<entry>.pos`, so it continues across processes.
-// Step: { text?, thinking?: {text, signature}, toolCalls?: [{name, args, callAs?}], usage?, stop?, error?, crash?, slowMs?, crashCode?, crashSignal?, repeatReport?, limit?, overage?, overageInUse?, billingDelayMs?, diagnostics?, local?, syntheticNote?, responseModel?, resultDelayMs? }
+// Step: { broken?, cut?, restart?, hold?, reportAfterMs?, text?, thinking?: {text, signature}, toolCalls?: [{name, args, callAs?}], usage?, stop?, error?, crash?, slowMs?, crashCode?, crashSignal?, repeatReport?, limit?, overage?, overageInUse?, billingDelayMs?, diagnostics?, local?, syntheticNote?, responseModel?, resultDelayMs? }
 // A tool call to a name the host's tool list does not have is answered by the fake itself, as Claude Code does ("No such tool
 // available"): it never reaches the host (log `mcp-skipped`). `callAs: { name?, args?, id? }` makes the call to the host with another
 // name, arguments or tool_use id than the answer's tool_use block has. As Claude Code does (2.1.348), the call names its tool_use
@@ -210,9 +210,18 @@ async function respond() {
     index++;
   }
   const stop = calls.length ? 'tool_use' : (step.stop ?? 'end_turn');
+  // `broken`: the stream broke, as Claude Code 2.1.358 writes it: `message_stop` with no `message_delta`, and no billing report.
+  if (step.broken) { out({ type: 'stream_event', event: { type: 'message_stop' } }); return; }
+  // `cut`: no `message_stop` at all, and the turn ends with this error. `restart`: no `message_stop`, and it asks again by itself.
+  if (step.cut) { out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: step.cut }); return; }
+  if (step.restart) { await respond(); return; }
+  // `hold`: the answer never ends; a billing report it has comes first.
+  if (step.hold) { if (info.overageInUse) out({ type: 'rate_limit_event', rate_limit_info: info }); return; }
   out({ type: 'stream_event', event: { type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: usage.output_tokens } } });
   out({ type: 'stream_event', event: { type: 'message_stop' } });
   // As Claude Code 2.1.346 does: the billing state after the message has ended, and only when it changed.
+  // `reportAfterMs`: the report, and what follows it, take that long, in their order.
+  if (step.reportAfterMs) await sleep(step.reportAfterMs);
   if (JSON.stringify(info) !== lastInfo || step.repeatReport) {
     lastInfo = JSON.stringify(info);
     // `billingDelayMs`: the report comes late (a loaded machine), after the extension stopped waiting for it.

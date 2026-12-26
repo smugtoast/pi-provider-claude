@@ -11,7 +11,7 @@ import type { ClaudeSettings } from '../../src/settings.ts';
 import { fakeInstall, pinnedBinary, sealNetwork } from './claude.ts';
 import { startMockApi, type MockApi } from './mock-api.ts';
 
-const SETTINGS: ClaudeSettings = { claudeCodeContext: false, extraUsage: 'allow', webTools: true, contextWindow: '400k' };
+const SETTINGS: ClaudeSettings = { claudeCodeContext: false, webTools: true, contextWindow: '400k' };
 const MODEL = claudeModel('claude-sonnet-5-5')!;
 const LIST = '<tools>\n- read_note: Read a note by name.\n- edit_note: Edit a note.\n\nAdditional tools may be available.\n</tools>';
 const SYSTEM = `You are pi, a coding agent. CONTEXT-LIGHT-MARKER\n\n${LIST}\n\n<rules>\n- Use read_note before edit_note.\n</rules>`;

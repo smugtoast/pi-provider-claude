@@ -22,7 +22,7 @@ const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
 const settings = (change: Partial<ClaudeSettings> = {}): ClaudeSettings =>
-  ({ claudeCodeContext: false, extraUsage: 'strict', webTools: true, contextWindow: '400k', trace: true, ...change });
+  ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true, ...change });
 
 function setup(script: unknown[], options: Partial<ServiceOptions> = {}) {
   const root = mkdtempSync(join(tmpdir(), 'ppc-obs-'));

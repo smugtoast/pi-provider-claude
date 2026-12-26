@@ -18,7 +18,7 @@ import { fakeInstall, pinnedBinary, sealNetwork } from './claude.ts';
 import { startMockApi, type Captured, type MockApi } from './mock-api.ts';
 import { start, turn as readTurn, type Started } from './native.ts';
 
-const SETTINGS: ClaudeSettings = { claudeCodeContext: false, extraUsage: 'allow', webTools: true, contextWindow: '400k' };
+const SETTINGS: ClaudeSettings = { claudeCodeContext: false, webTools: true, contextWindow: '400k' };
 const MODEL = claudeModel('claude-sonnet-5-5')!;
 const SYSTEM = 'You are pi, a coding agent. SLASH-SYSTEM-MARKER';
 const PROBES = ['/help', '/compact keep the tests', '/foo', '/home/max/file.txt', ' /help', '/', '/context', '/clear'];

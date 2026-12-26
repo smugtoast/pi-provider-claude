@@ -1,6 +1,6 @@
 # Plan usage, Extra Usage and cost
 
-What a turn counts against, how to see it, what happens when Anthropic bills it to Extra Usage instead of your plan, and the optional API-equivalent price.
+What a turn counts against, how to see it, what you are told when Anthropic bills it to Extra Usage instead of your plan, and the optional API-equivalent price.
 
 ## Plan usage in `/claude-status` and the footer
 
@@ -18,25 +18,34 @@ The plan usage reaches you in every pi harness, not only where Gentle Shell's us
   ...
   ```
 
-- **A footer status** (`ctx.ui.setStatus`, key `pi-provider-claude`, which pi's footer, Gentle Shell's Integrations and RPC clients show) says what you must act on, in one short chip, and is gone when the state ends. It shows only while the active model is a `claude-subscription` one: with another provider's model active (or none) it is cleared, and it comes back when you switch to ours (re-read at the next run start, session start, end of run or command):
+- **A footer status** (`ctx.ui.setStatus`, key `pi-provider-claude`, which pi's footer, Gentle Shell's Integrations and RPC clients show) says what you must act on, in one short chip, and is gone when the state ends. Except for Extra Usage, it shows only while the active model is a `claude-subscription` one: with another provider's model active (or none) it is cleared, and it comes back when you switch to ours (re-read at the next run start, session start, end of run or command):
   - `Claude Code unavailable: run /claude-login`: the pinned Claude Code (and any older one a former pin left) is missing or does not run; a turn or web call that finds it again clears it. `Claude Code updated by another session: restart pi` when another pi session replaced the pin.
   - `Claude: not signed in, run /claude-login`.
-  - `Claude: Extra Usage blocked (strict)`: a turn or web call was stopped by [the Extra Usage brake](#the-extra-usage-brake) and the session stays stopped; allow-session, a new mode in `/claude-settings` or the plan window's reset clears it.
+  - `Claude: billed to Extra Usage (turn it off at claude.ai/settings/usage)`: see [Extra Usage](#extra-usage). Unlike the other chips it is also shown with another provider's model active, as the web tools run whatever the model; when only those are billed it begins `Claude web tools:`.
   - When none of these holds and the plan usage is known, plain pi shows it as `Claude 5h 42% · week 18%`; inside Gentle Shell the chip never carries it, since its usage bar and `alt+u` panel already do.
   - Nothing is shown when all is fine, and nothing at all without a UI (print mode). The status is cleared when the session ends (`session_shutdown`, which also covers `/new`, `/resume` and a reload).
 - **How "inside Gentle Shell" is decided.** pi's event bus gives no answer to an event, so the extension cannot ask whether a listener took the usage source. It treats the usage as shown elsewhere when Gentle Shell's launcher set `PI_PROGRAM_STATUS_APP=gentle-shell` (it sets it for the standalone, bundled and linked launches alike), or as soon as something calls the source's `fetch`, which only a listening harness does (Gentle Shell fetches the moment a source registers for the active provider). A gentle-pi installed as a plain pi package, with no launcher, therefore shows the figure until its first fetch, which happens when `claude-subscription` is the active provider; if another provider is active the chip may show the figure beside Gentle Shell's own bar. Both are harmless.
 
-## The Extra Usage brake
+## Extra Usage
 
-Anthropic can bill a request to Extra Usage (usage credits) instead of your plan: when a plan window is used up and Extra Usage is on, or when it classifies the request as third-party app usage. Claude Code reports the billing just after a response ends, and only when it changes; the extension checks it before pi sees the answer or runs its tools (after a response that calls pi's tools it sends Claude Code a status request and stops waiting for the report at its answer, which Claude Code writes after the report; if no answer comes, or the answer is an error, it waits 100 ms at most), and treats every later response of the same Claude Code process as billed the same way until it reports otherwise. It acts by the `extraUsage` mode:
+Anthropic can bill a request to Extra Usage (usage credits) instead of your plan: when a plan window is used up and Extra Usage is on, or when it classifies the request as third-party app usage. The extension tells you and advises. It does not stop, ask about or repeat a request because of it, so **the only sure way not to be billed is to turn Extra Usage off at claude.ai/settings/usage**.
 
-- `ask` (default): pi warns you and asks whether to continue on Extra Usage. A yes holds for that pi session only, kept in memory: a new session or a restart asks again. A no, or no way to ask (print mode), stops the turn; allow-session in `/claude-settings` then accepts it for the current session. The error says to choose allow-session "and try again" only when pi has a UI; in print mode and in background subagents it does not, and a web call's error never does (it tells the model not to retry).
-- `strict`: the turn stops with an error, every time, and its tool calls are not run, so no further request goes out. If Claude Code's billing report comes late (a loaded machine), the answer may already have reached pi and its tools may have run, but nothing more is sent to Claude Code (tool results or your next message): the next turn stops instead, so still no further request goes out; `ask` asks at that point too.
+Claude Code reports the billing with a response and only when it changes. The extension reads every report, of turns, web calls and idle summaries, also when the answer is refused, breaks off or is cancelled after the report arrived:
 
-  The first request billed to Extra Usage also blocks that pi session (in memory, per session; other sessions are not affected): its next turns and web tool calls fail before Claude Code starts, with a message saying nothing was sent, so a model that retries, or a subagent or codemode script that fans out, cannot be billed again. The block ends when you change the Extra usage mode in `/claude-settings` to a different one (choosing the mode already set does not end it; it only clears past no answers, so ask asks again), when you choose allow-session there for that session, or when the plan window's reset time that Claude Code reported with the billing passes (the message shows it). If Claude Code reported no reset time, the block holds until one of the first two, or until pi restarts.
-- `allow`: the turn goes on, with a warning notification every time.
+- **A warning**, once for each pi session and plan window: "Claude Code billing: requests are billed to Extra Usage (usage credits), not your Claude plan. To be sure you are never billed, turn Extra Usage off at claude.ai/settings/usage." Without a UI it goes to stderr.
+- **A footer status and a line in `/claude-status`** for as long as it lasts: until the next report of your turns (or of the web tools, told apart) says the plan again, or the plan window's reset time passes (the footer is redrawn at the next run, session or command).
+- **A broken answer.** When a conversation's answer breaks off after it began (the connection was lost, or the API sent an error in the middle of it), Claude Code reports no billing for it. You are warned: "Claude Code billing: the cost of the answer that broke off is not known."
+- **A day on your plan** shows nothing of this.
 
-The web tools follow the same mode, and share the session's answer: a no to one stops the other's later requests too.
+An earlier version had an `extraUsage` setting (`strict`, `ask` or `allow`). It is gone. A saved `strict` or `ask` is told to you once, then taken out of `settings.json`; without a UI it is told on stderr, and kept there and in a Gentle Shell subagent until a session that shows it has told you.
+
+**What the extension cannot see.** No warning means only that nothing was seen, not that nothing was billed:
+
+- The searches and fetches a web call makes inside itself, and a web call that breaks off, is cancelled or times out before its report.
+- Claude Code's own retries: a request that failed before its answer began, and the requests it makes by itself after a refusal, a cut or empty answer, an answer that reached its output limit, or calls to a tool pi does not have.
+- An answer you cancel, or one cut short because Claude Code or pi was killed, before its report.
+
+A plan that is used up with Extra Usage off is refused by Anthropic: the turn ends with its window and when it resets.
 
 Fast mode is always off. Claude Code says it draws from usage credits, not from your plan, so the extension starts every Claude Code process with `CLAUDE_CODE_DISABLE_FAST_MODE=1`, turns and web tools alike.
 

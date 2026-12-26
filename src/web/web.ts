@@ -20,11 +20,9 @@ const TIMEOUT_MS = 90_000;
 const SEARCH_SYSTEM = `You run exactly one web search with the WebSearch tool and report its results. Never search twice. ${RESULTS_FORMAT}`;
 const WEBFETCH_SYSTEM = `Fetch the page with the WebFetch tool once, then answer for another assistant. ${EXTRACT_SYSTEM}`;
 
-export type WebOptions = Pick<ClaudeRun, 'signal' | 'onBilled' | 'onUsage' | 'effort'> & {
+export type WebOptions = Pick<ClaudeRun, 'signal' | 'onUsage' | 'effort'> & {
   /** Default `WEB_MODEL`. */
   model?: string;
-  /** Run as a call that had to wait leaves the queue, before Claude Code starts; it throws to refuse the call. */
-  beforeStart?: () => void;
 };
 
 export interface WebRequests {
@@ -39,8 +37,8 @@ const isWebUrl = (url: string) => { try { return ['http:', 'https:'].includes(ne
  * `WEB_CONCURRENCY` runs go at once in the process (`limiter`, shared by both tools); the other calls wait in order.
  */
 export function webRequests(run: RunClaude, limiter: Limiter = webLimiter): WebRequests {
-  const limited = (request: ClaudeRun, { beforeStart, model: _, ...options }: WebOptions) =>
-    limiter.run(() => run({ ...request, ...options }), { signal: options.signal, beforeStart });
+  const limited = (request: ClaudeRun, { model: _, ...options }: WebOptions) =>
+    limiter.run(() => run({ ...request, ...options }), { signal: options.signal });
   return {
     async search(query, options = {}) {
       if (typeof query !== 'string' || !query.trim()) throw new Error('claude_web_search needs a query');

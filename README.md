@@ -23,7 +23,7 @@ Every number below comes from one offline [benchmark](bench/README.md) run on 20
 
 The same in both, in both shells: the share of a request that repeats the one before after pi restarts (97 to 98% in a short conversation and 95% in a long one, in pi; the precondition for a prompt-cache read), no Claude Code process left after pi quits, a turn aborted mid-answer followed by a prompt that completes, and 8 tool calls in one turn with the tools offered every time.
 
-After a tool call the request with the results reaches the API in 48 ms against 54 ms in pi, and about the same in Gentle Shell (91 against 87 ms): the extension no longer waits a fixed 100 ms after a turn that calls tools, it asks Claude Code and goes on at the answer, which comes after the billing report, so a request billed to Extra Usage can still be stopped (see [Plan usage and cost](docs/plan-usage-and-cost.md)).
+After a tool call the request with the results reaches the API in 48 ms against 54 ms in pi, and about the same in Gentle Shell (91 against 87 ms): the extension no longer waits a fixed 100 ms after a turn that calls tools, it asks Claude Code and goes on at the answer, which comes after the billing report, so Extra Usage is told before the turn ends (see [Plan usage and cost](docs/plan-usage-and-cost.md)).
 
 Where this extension does more, measured the same way:
 
@@ -35,7 +35,7 @@ Also, not compared in the benchmark:
 - A pinned Claude Code release, downloaded from npm after you agree and checked against a pinned hash.
 - A sign-in kept apart from your `~/.claude`.
 - Plan usage in `/claude-status`, pi's footer and Gentle Shell's usage panel.
-- A question before a request is billed to Extra Usage.
+- A notice, a footer status and a line in `/claude-status` when requests are billed to Extra Usage.
 - Two web tools on the same sign-in.
 - Idle compaction before the 1-hour cache expires.
 - A trace of why cache reads drop.
@@ -120,7 +120,7 @@ Install the pi extension pi-provider-claude for me. Do not change anything until
 - pi runs every tool: Claude Code's own tools are off and pi's tools reach Claude through an in-process MCP bridge. pi's approvals, extensions and subagents apply.
 - Adds two web tools, `claude_web_search` and `claude_web_fetch`, that use Claude Code's own web search and fetch on the same sign-in. [Web tools](docs/web-tools.md)
 - Summarizes a long conversation left idle shortly before its 1-hour prompt cache expires, without writing the cache again. [Idle compaction](docs/idle-compaction.md)
-- Shows plan usage in `/claude-status`, in pi's footer and in Gentle Shell's usage panel, and asks before a request is billed to Extra Usage. [Plan usage and cost](docs/plan-usage-and-cost.md)
+- Shows plan usage in `/claude-status`, in pi's footer and in Gentle Shell's usage panel, and tells you when requests are billed to Extra Usage (it does not stop or ask). [Plan usage and cost](docs/plan-usage-and-cost.md)
 - Uses a pinned Claude Code release (2.1.358) from the npm registry, checked against a pinned hash.
 - Keeps your sign-in in a folder of its own, separate from your `~/.claude`. [Where data lives](docs/data-and-privacy.md)
 
@@ -143,7 +143,6 @@ Set in `/claude-settings`. They apply from the next Claude turn unless the page 
 | Setting | Default | Values and effect |
 |---|---|---|
 | Claude Code context | off | Off: pi's system prompt replaces Claude Code's. On: Claude Code keeps its own and pi's is added after it. |
-| Extra usage | ask | `ask`, `strict` or `allow`: what happens when a request is billed to Extra Usage instead of your plan. |
 | Web tools | on | Whether the model sees the two web tools, and the model and effort each one runs on (Haiku by default). Each call is a turn on your plan. |
 | Context window | 400K | `400K` or `1M`: the window the models declare, which pi compacts near. |
 | Idle compaction | 200K | `off`, `100K`, `200K` or `300K`: the context size from which an idle conversation is summarized. |

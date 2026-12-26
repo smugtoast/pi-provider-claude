@@ -79,7 +79,7 @@ export const OURS: Project = {
     context: on ? 'on' : 'off',
     prepare({ dirs, extension }) {
       mkdirSync(dirs.data, { recursive: true });
-      writeClaudeSettings(dirs.data, { claudeCodeContext: on, extraUsage: 'ask' });
+      writeClaudeSettings(dirs.data, { claudeCodeContext: on });
       return { args: load(extension, 'claude-subscription/claude-sonnet-5-5'), env: { PI_PROVIDER_CLAUDE_DATA: dirs.data } };
     },
   })),

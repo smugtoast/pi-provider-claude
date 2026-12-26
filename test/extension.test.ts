@@ -286,38 +286,6 @@ test('a signed-in turn streams through the provider pi registered, and session_s
   await until(() => !isAlive(pid), 'the process to stop with the session');
 });
 
-test('extra usage, ask (default): pi\'s UI asks; a yes holds for this session, with a warning each billed turn; another session is asked again', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(paths, [{ steps: [{ overageInUse: true, text: 'one' }, { overageInUse: true, text: 'two' }, { overageInUse: true, text: 'three' }] }]);
-  const pi = load(paths, { confirm: [true, false] });
-  await pi.emit('session_start');
-  const messages: Message[] = [user('Hi')];
-  const first = await turn(pi.providers[0]!, messages);
-  assert.deepEqual(first.msg.content, [{ type: 'text', text: 'one' }]);
-  messages.push(first.msg, user('more'));
-  assert.deepEqual((await turn(pi.providers[0]!, messages)).msg.content, [{ type: 'text', text: 'two' }]);
-  assert.equal(pi.shown.confirm.length, 1, 'asked once for the session');
-  assert.equal(pi.shown.confirm[0]![0], 'Claude Extra Usage');
-  assert.deepEqual(pi.shown.notify, [[EXTRA_USAGE_WARNING, 'warning'], [EXTRA_USAGE_WARNING, 'warning']]);
-  const other = await turn(pi.providers[0]!, [user('new')], 'session-2');
-  assert.equal(pi.shown.confirm.length, 2);
-  assert.match(other.msg.errorMessage!, /not accepted for this session/);
-  await pi.emit('session_shutdown');
-});
-
-test('extra usage: allow-session in /claude-settings accepts it for the current session without asking', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(paths, [{ steps: [{ overageInUse: true, text: 'billed' }] }]);
-  const pi = load(paths, { selects: ['Extra usage', 'allow-session', 'Done'] });
-  pi.setSession('session-9');
-  await pi.commands.get('claude-settings').handler('', pi.ctx);
-  assert.deepEqual(pi.shown.notify.at(-1), ['Extra Usage is accepted for this pi session only, from the next Claude turn.', 'info']);
-  const r = await turn(pi.providers[0]!, [user('Hi')], 'session-9');
-  assert.deepEqual(r.msg.content, [{ type: 'text', text: 'billed' }]);
-  assert.equal(pi.shown.confirm.length, 0);
-  await pi.emit('session_shutdown');
-});
-
 test('commands print through pi\'s notifications and ask through its dialogs; a declined download downloads nothing', async () => {
   const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   const pi = load(paths, { confirm: [false], selects: ['Claude Code context', 'on', 'Done'] });
@@ -391,7 +359,7 @@ test('each web tool runs on the model and effort of its own setting, read at the
     const flags = () => { const { argv } = fake.record(); return ['--model', '--effort'].map((f) => (argv.includes(f) ? argv[argv.indexOf(f) + 1] : undefined)); };
     await pi.callTool(tool, args);
     assert.deepEqual(flags(), ['claude-haiku-5-5', undefined], `${tool}: the default sends no effort`);
-    writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true, ...chosen });
+    writeClaudeSettings(paths.data, { claudeCodeContext: false, apiCost: true, ...chosen });
     const out = await pi.callTool(tool, args);
     assert.deepEqual(flags(), [own.model, own.effort], tool);
     assert.ok(Math.abs(out.usage.cost.input - 100 * PRICES[own.model]!.input / 1e6) < 1e-12, `${tool}: priced at ${own.model}`);
@@ -490,61 +458,6 @@ test('claude_web_search keeps its own cap on the results: at most 8, a snippet o
   assert.ok(!/cut/.test(out.content[0].text));
 });
 
-test('extra usage, ask (default): a billed web request asks pi\'s UI; a no stops it, and the session\'s later requests and turns stop before Claude Code', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  const pi = load(paths, { confirm: [false] });
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), { name: 'ClaudeRunError', message: /^Claude Code billing: .*not accepted for this session/ });
-  assert.equal(pi.shown.confirm.length, 1);
-  assert.equal(pi.shown.confirm[0]![0], 'Claude Extra Usage');
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_search', { query: 'q' }), /not accepted for this session/);
-  assert.equal(fake.ran(), false, 'a declined session does not reach Claude Code again');
-  const r = await turn(pi.providers[0]!, [user('Hi')]);
-  assert.match(r.msg.errorMessage!, /not accepted for this session/, 'the provider honours the web tool\'s no');
-  assert.equal(pi.shown.confirm.length, 1, 'asked once');
-});
-
-test('extra usage, ask: a yes holds for the session and warns; strict stops a billed web request without asking', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  installWeb(paths, 'billed');
-  const pi = load(paths, { confirm: [true] });
-  const out = await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' });
-  assert.deepEqual(out.content, [{ type: 'text', text: 'the answer' }]);
-  assert.deepEqual(pi.shown.notify.at(-1), [EXTRA_USAGE_WARNING, 'warning']);
-  await pi.callTool('claude_web_fetch', { url: 'https://example.com/b' });
-  assert.equal(pi.shown.confirm.length, 1, 'the yes holds for this session');
-
-  const strictPaths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  installWeb(strictPaths, 'billed');
-  writeFileSync(join(strictPaths.data, 'settings.json'), JSON.stringify({ extraUsage: 'strict' }));
-  const strict = load(strictPaths, { confirm: [true] });
-  await assert.rejects(strict.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  assert.equal(strict.shown.confirm.length, 0);
-});
-
-const BLOCKED = /Claude Code billing: .*Nothing was sent: this session stays stopped after its first request billed to Extra Usage \(extra usage: strict\)/;
-const strictSettings = (paths: DataPaths) => writeFileSync(join(paths.data, 'settings.json'), JSON.stringify({ extraUsage: 'strict' }));
-
-test('extra usage, strict: after the first billed web call the session\'s later web calls and turns fail before Claude Code starts; another session is not affected', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  strictSettings(paths);
-  const pi = load(paths);
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  assert.equal(fake.ran(), true, 'the first call is the one that is billed');
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_search', { query: 'q' }), BLOCKED);
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/b' }), BLOCKED);
-  const r = await turn(pi.providers[0]!, [user('Hi')]);
-  assert.match(r.msg.errorMessage!, BLOCKED, 'a turn of the session stops too');
-  assert.equal(fake.ran(), false, 'Claude Code was not started again');
-  pi.setSession('session-2');
-  await assert.rejects(pi.callTool('claude_web_search', { query: 'q' }), /extra usage: strict/);
-  assert.equal(fake.ran(), true, 'another session starts Claude Code on its own');
-  assert.equal(pi.shown.confirm.length, 0, 'strict never asks');
-});
-
 test('web calls: 10 parallel calls of both tools queue behind the cap (see web.test.ts) and all complete', async () => {
   const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   const fake = installWeb(paths, 'search-results');
@@ -571,152 +484,13 @@ test('web calls: both tools run on the limiter the extension is given', async ()
   assert.equal(runs, 2);
 });
 
-test('extra usage, strict: calls waiting in the queue when the session gets blocked fail with the block without starting Claude Code', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  strictSettings(paths);
-  const pi = load(paths, {}, [], undefined, null, undefined, createLimiter(WEB_CONCURRENCY));
-  // The first four start together and are billed; the other three wait, and by the time a slot frees the session is blocked.
-  const calls = Array.from({ length: 7 }, (_, n) => pi.callTool('claude_web_fetch', { url: `https://example.com/${n}` }).then(() => 'ok', (e: Error) => e.message));
-  const messages = await Promise.all(calls);
-  assert.equal(fake.starts(), 4, 'only the calls that had a slot started Claude Code');
-  for (const message of messages.slice(0, 4)) assert.match(message, /extra usage: strict/);
-  for (const message of messages.slice(4)) assert.match(message, BLOCKED);
-});
-
 // A call that waited in the queue is guarded by the settings read when it leaves it (not those of when it queued). One slot, a
 // call of another session holding it while the setting changes: session-2 runs first, session-1 waits.
-test('extra usage: a web call queued under strict and then switched to allow is not treated as strict', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  installWeb(paths, 'billed');
-  strictSettings(paths);
-  const pi = load(paths, {}, [], undefined, null, undefined, createLimiter(1));
-  pi.setSession('session-2');
-  const holder = pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }).then(() => 'ok', (e: Error) => e.message);
-  pi.setSession('session-1');
-  const queued = pi.callTool('claude_web_fetch', { url: 'https://example.com/b' });
-  writeFileSync(join(paths.data, 'settings.json'), JSON.stringify({ extraUsage: 'allow' }));
-  assert.match(await holder, /extra usage: strict/, 'the call that started under strict is stopped by strict');
-  const out = await queued;
-  assert.deepEqual(out.content, [{ type: 'text', text: 'the answer' }], 'the queued call runs under the mode in force when it started');
-  assert.deepEqual(pi.shown.notify.at(-1), [EXTRA_USAGE_WARNING, 'warning']);
-});
-
-test('extra usage: a web call queued under allow and then switched to strict is stopped, and blocks its session, when it is billed', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  writeFileSync(join(paths.data, 'settings.json'), JSON.stringify({ extraUsage: 'allow' }));
-  const pi = load(paths, {}, [], undefined, null, undefined, createLimiter(1));
-  pi.setSession('session-2');
-  const holder = pi.callTool('claude_web_fetch', { url: 'https://example.com/a' });
-  pi.setSession('session-1');
-  const queued = pi.callTool('claude_web_fetch', { url: 'https://example.com/b' }).then(() => 'ok', (e: Error) => e.message);
-  strictSettings(paths);
-  assert.deepEqual((await holder).content, [{ type: 'text', text: 'the answer' }]);
-  assert.match(await queued, /extra usage: strict/);
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/c' }), BLOCKED);
-  assert.equal(fake.ran(), false, 'its session is blocked now');
-});
-
-test('extra usage, strict: the first billed turn blocks the session\'s web calls before Claude Code starts', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(paths, [{ steps: [{ overageInUse: true, text: 'billed' }, { text: 'plan' }] }]);
-  strictSettings(paths);
-  const pi = load(paths);
-  const first = await turn(pi.providers[0]!, [user('Hi')]);
-  assert.match(first.msg.errorMessage!, /extra usage: strict/);
-  assert.doesNotMatch(first.msg.errorMessage!, /Nothing was sent/, 'the first one is the plain strict stop');
-  const spawns = () => (existsSync(join(paths.configDir, 'log.jsonl')) ? readFileSync(join(paths.configDir, 'log.jsonl'), 'utf8').trim().split('\n').length : 0);
-  const before = spawns();
-  await assert.rejects(pi.callTool('claude_web_search', { query: 'q' }), BLOCKED);
-  assert.equal(spawns(), before, 'nothing reached Claude Code');
-  await pi.emit('session_shutdown');
-});
-
-test('extra usage, ask: choosing ask again in /claude-settings after a no asks again', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  const pi = load(paths, { confirm: [false, true], selects: ['Extra usage', 'ask', 'Done'] });
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /not accepted for this session/);
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /not accepted for this session/);
-  assert.equal(fake.ran(), false, 'declined: Claude Code does not start');
-  await pi.commands.get('claude-settings').handler('', pi.ctx);
-  assert.deepEqual((await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' })).content, [{ type: 'text', text: 'the answer' }]);
-  assert.equal(pi.shown.confirm.length, 2, 'asked again, and the yes let it through');
-  await pi.emit('session_shutdown');
-});
-
-test('extra usage, strict: changing the mode in /claude-settings releases the block', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  strictSettings(paths);
-  const pi = load(paths, { selects: ['Extra usage', 'strict', 'Done', 'Extra usage', 'allow', 'Done'] });
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), BLOCKED);
-  assert.equal(fake.ran(), false);
-  // Choosing the mode it already has changes nothing: the block holds.
-  await pi.commands.get('claude-settings').handler('', pi.ctx);
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), BLOCKED);
-  assert.equal(fake.ran(), false, 're-selecting strict does not release it');
-  // An actual change does.
-  await pi.commands.get('claude-settings').handler('', pi.ctx);
-  assert.deepEqual((await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' })).content, [{ type: 'text', text: 'the answer' }]);
-  assert.equal(fake.ran(), true, 'released: Claude Code started again');
-});
-
-test('extra usage, strict: allow-session releases the block for that session only', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  strictSettings(paths);
-  const pi = load(paths, { selects: ['Extra usage', 'allow-session', 'Done'] });
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  pi.setSession('session-2');
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  pi.setSession('session-1');
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), BLOCKED);
-  assert.equal(fake.ran(), false);
-  await pi.commands.get('claude-settings').handler('', pi.ctx);
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  assert.equal(fake.ran(), true, 'released for session-1');
-  pi.setSession('session-2');
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), BLOCKED);
-  assert.equal(fake.ran(), false, 'session-2 stays blocked');
-});
-
-test('extra usage, strict: the block ends at the plan window reset Claude Code reported', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed-resets'); // resets 2100-01-01T00:00:00Z
-  strictSettings(paths);
-  let clock = Date.UTC(2099, 11, 31);
-  const pi = load(paths, {}, [], undefined, null, () => clock);
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), (e: Error) => BLOCKED.test(e.message) && /released when the plan window resets at 2(099-12-31|100-01-01) /.test(e.message));
-  assert.equal(fake.ran(), false);
-  clock = Date.UTC(2100, 0, 1, 0, 0, 1);
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  assert.equal(fake.ran(), true, 'past the reset, Claude Code starts again');
-});
 
 // What the model reads when a web call fails (a failed call): whether it is permanent, waits for a time or may pass, and what to do.
 const NO_RETRY = 'Do not retry this tool; continue without web results or tell the user.';
 const PERMANENT = `Permanent for this session. ${NO_RETRY}`;
-const STRICT_CALL = 'Claude Code billing: this request was billed to Extra Usage (usage credits), not your Claude plan. The call was stopped so no ' +
-  'more requests are billed (extra usage: strict). Turn Extra Usage off at claude.ai/settings/usage, or change the mode to ask or allow with /claude-settings.';
-
-test('web errors: a permanent failure (strict stop, the block, a classified rejection, no binary) ends with the no-retry instruction', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  installWeb(paths, 'billed');
-  strictSettings(paths);
-  const pi = load(paths);
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), { name: 'ClaudeRunError', message: `${STRICT_CALL} ${PERMANENT}` });
-  await assert.rejects(pi.callTool('claude_web_search', { query: 'q' }), (e: Error) => BLOCKED.test(e.message) && e.message.endsWith(` ${PERMANENT}`));
-
+test('web errors: a permanent failure (a classified rejection, no binary) ends with the no-retry instruction', async () => {
   const classifiedPaths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   installWeb(classifiedPaths, 'classified');
   await assert.rejects(load(classifiedPaths).callTool('claude_web_search', { query: 'q' }),
@@ -776,23 +550,6 @@ test('a web call that never started, or whose run reported no usage, throws and 
   const failed = (call: Promise<unknown>) => call.then(() => assert.fail('expected the call to fail'), (e: Error & { usage?: unknown }) => { assert.equal(e.usage, undefined); return e; });
   // Not installed.
   assert.match((await failed(load(dataPaths(join(scratch('ppc-ext-'), 'data'))).callTool('claude_web_search', { query: 'q' }))).message, /is not installed/);
-  // Declined: the second call stops before Claude Code starts.
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  const pi = load(paths, { confirm: [false] });
-  await failed(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }));
-  fake.reset();
-  assert.match((await failed(pi.callTool('claude_web_search', { query: 'q' }))).message, /not accepted for this session/);
-  assert.equal(fake.ran(), false);
-  // Blocked after the first Extra Usage charge in strict.
-  const strictPaths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const strictFake = installWeb(strictPaths, 'billed');
-  strictSettings(strictPaths);
-  const strict = load(strictPaths);
-  await failed(strict.callTool('claude_web_fetch', { url: 'https://example.com/a' }));
-  strictFake.reset();
-  assert.match((await failed(strict.callTool('claude_web_search', { query: 'q' }))).message, BLOCKED);
-  assert.equal(strictFake.ran(), false);
   // A run that failed without a result event reports no usage.
   const crashPaths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   installWeb(crashPaths, 'crash');
@@ -806,59 +563,15 @@ test('a web call that never started, or whose run reported no usage, throws and 
   await cancelled;
 });
 
-test('web errors: Extra Usage declined with no UI (a background subagent) does not say to try again, before and after Claude Code starts', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  const fake = installWeb(paths, 'billed');
-  const pi = load(paths);
-  pi.ctx.hasUI = false;
-  const declined = 'Claude Code billing: this request was billed to Extra Usage (usage credits), not your Claude plan. The call was stopped: Extra Usage was not ' +
-    'accepted for this session (extra usage: ask). To accept it for this session only, the user can choose allow-session under Extra usage in /claude-settings.';
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), { message: `${declined} ${PERMANENT}` });
-  fake.reset();
-  await assert.rejects(pi.callTool('claude_web_search', { query: 'q' }), { message: `${declined} ${PERMANENT}` });
-  assert.equal(fake.ran(), false, 'the second call stopped before Claude Code');
-});
-
 test('web errors say call, never turn', async () => {
   const messages: string[] = [];
-  const failure = async (mode: string, extraUsage: string, ui = true, calls = 1) => {
+  for (const mode of ['classified', 'rejected-resets', 'crash']) {
     const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
     installWeb(paths, mode);
-    writeFileSync(join(paths.data, 'settings.json'), JSON.stringify({ extraUsage }));
-    const pi = load(paths);
-    pi.ctx.hasUI = ui;
-    for (let i = 0; i < calls; i++) await pi.callTool('claude_web_search', { query: 'q' }).catch((e: Error) => { messages.push(e.message); });
-  };
-  await failure('billed', 'strict', true, 2); // the stop and then the block
-  await failure('billed', 'ask', true, 2); // declined, and declined again before Claude Code
-  await failure('billed', 'ask', false);
-  await failure('classified', 'allow');
-  await failure('rejected-resets', 'allow');
-  await failure('crash', 'allow');
-  assert.equal(messages.length, 8);
+    await load(paths).callTool('claude_web_search', { query: 'q' }).catch((e: Error) => { messages.push(e.message); });
+  }
+  assert.equal(messages.length, 3);
   for (const m of messages) assert.doesNotMatch(m, /\bturns?\b/, m);
-});
-
-test('provider turns keep their own billing messages: the turn wording, and "try again" while a UI can answer', async () => {
-  const strictPaths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(strictPaths, [{ steps: [{ overageInUse: true, text: 'billed' }, { text: 'plan' }] }]);
-  strictSettings(strictPaths);
-  const strict = load(strictPaths);
-  const first = await turn(strict.providers[0]!, [user('Hi')]);
-  assert.equal(first.msg.errorMessage, 'Claude Code billing: this request was billed to Extra Usage (usage credits), not your Claude plan. The turn was stopped so no ' +
-    'more requests are billed (extra usage: strict). Turn Extra Usage off at claude.ai/settings/usage, or change the mode to ask or allow with /claude-settings.');
-  await strict.emit('session_shutdown');
-
-  const askPaths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(askPaths, [{ steps: [{ overageInUse: true, text: 'billed' }, { text: 'plan' }] }]);
-  const ask = load(askPaths, { confirm: [false] });
-  await ask.emit('agent_start'); // pi's context, with its UI, reaches the extension as the agent starts
-  const declined = await turn(ask.providers[0]!, [user('Hi')]);
-  assert.equal(declined.msg.errorMessage, 'Claude Code billing: this request was billed to Extra Usage (usage credits), not your Claude plan. The turn was stopped: Extra Usage was ' +
-    'not accepted for this session (extra usage: ask). To accept it for this session only, choose allow-session under Extra usage in /claude-settings and try again.');
-  const again = await turn(ask.providers[0]!, [user('Hi')]);
-  assert.equal(again.msg.errorMessage, declined.msg.errorMessage, 'the next turn stops before Claude Code with the same words');
-  await ask.emit('session_shutdown');
 });
 
 test('the sign-in code is asked as a login (blockedKind auth), so a host shows it as one; without a UI nothing is asked', async () => {
@@ -1457,14 +1170,13 @@ test('a session sees what another session of the data folder reported since it l
   await writer.emit('session_shutdown');
 });
 
-test('PRESERVE: a turn\'s answer and the billing guard are unchanged by the usage source', async () => {
+test('PRESERVE: a turn\'s answer and the Extra Usage notice are unchanged by the usage source', async () => {
   const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
   install(paths, [{ steps: [{ overageInUse: true, text: 'billed', rateLimit: { unifiedWindows: { five_hour: { utilization: 1.2, resetsAt: RESET_5H } } } }] }]);
-  const pi = load(paths, { confirm: [true] });
+  const pi = load(paths);
   await pi.emit('session_start', { reason: 'startup' });
   const r = await turn(pi.providers[0]!, [user('Hi')]);
   assert.deepEqual(r.msg.content, [{ type: 'text', text: 'billed' }]);
-  assert.equal(pi.shown.confirm.length, 1);
   assert.deepEqual(pi.shown.notify.at(-1), [EXTRA_USAGE_WARNING, 'warning']);
   assert.equal(windowsOf(await sources(pi)[0].fetch(undefined, fetch, BEFORE_RESET))[0].usedPercent, 120, 'past the cap is reported as it is');
   await pi.emit('session_shutdown');
@@ -1492,13 +1204,13 @@ test('API-equivalent cost on: a web call\'s usage, answered or failed after its 
     const pi = load(paths);
     const call = () => mode === 'fetched' ? pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }) : pi.callTool('claude_web_search', { query: 'q' });
     assert.deepEqual((await call()).usage.cost, USAGE.cost, `${mode}: off by default`);
-    writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask', apiCost: true });
+    writeClaudeSettings(paths.data, { claudeCodeContext: false, apiCost: true });
     const on = await call();
     assert.equal(on.isError, mode === 'error-usage' ? true : undefined);
     assert.ok(on.usage.cost.total > 0);
     assert.deepEqual([on.usage.input, on.usage.output, on.usage.cacheRead, on.usage.cacheWrite, on.usage.totalTokens], [100, 20, 5, 7, 132]);
     closeTo(on.usage.cost, haikuCost());
-    writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: 'ask' });
+    writeClaudeSettings(paths.data, { claudeCodeContext: false });
     assert.deepEqual((await call()).usage.cost, USAGE.cost, `${mode}: off again`);
   }
 });
@@ -1618,7 +1330,8 @@ const PLAIN_PI = { env: {} as NodeJS.ProcessEnv };
 const IN_GENTLE_SHELL = { env: { PI_PROGRAM_STATUS_APP: 'gentle-shell' } as NodeJS.ProcessEnv };
 const NOT_SIGNED_IN = 'Claude: not signed in, run /claude-login';
 const NO_BINARY = 'Claude Code unavailable: run /claude-login';
-const BLOCKED_CHIP = 'Claude: Extra Usage blocked (strict)';
+const BILLED_CHIP = 'Claude: billed to Extra Usage (turn it off at claude.ai/settings/usage)';
+const WEB_CHIP = 'Claude web tools: billed to Extra Usage (turn it off at claude.ai/settings/usage)';
 const lastStatus = (pi: ReturnType<typeof load>) => pi.shown.status.at(-1);
 
 test('footer: not signed in sets the status at session start, and signing in clears it', async () => {
@@ -1661,36 +1374,6 @@ test('footer: a binary that is there but does not run is unusable, like a missin
   await pi.emit('session_start');
   await until(() => lastStatus(pi)?.[1] === NO_BINARY, 'the status says there is no binary');
   assert.deepEqual(lastStatus(pi), [KEY, NO_BINARY]);
-  await pi.emit('session_shutdown');
-});
-
-test('footer: Extra Usage blocked (strict) sets the status when a turn is stopped by it, and changing the mode clears it', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(paths, [{ steps: [{ overageInUse: true, text: 'billed' }] }]);
-  strictSettings(paths);
-  const pi = load(paths, { selects: ['Extra usage', 'allow', 'Done'] }, [], undefined, null, undefined, undefined, PLAIN_PI);
-  await pi.emit('session_start');
-  assert.deepEqual(pi.shown.status, [], 'nothing while all is fine');
-  const first = await turn(pi.providers[0]!, [user('Hi')]);
-  assert.match(first.msg.errorMessage!, /extra usage: strict/);
-  assert.deepEqual(lastStatus(pi), [KEY, BLOCKED_CHIP]);
-  await pi.commands.get('claude-settings').handler('', pi.ctx);
-  assert.deepEqual(lastStatus(pi), [KEY, undefined], 'the block ended');
-  await pi.emit('session_shutdown');
-});
-
-test('footer: a block that ends at the plan window reset clears the status when the next turn lifts it', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  installWeb(paths, 'billed-resets'); // resets 2100-01-01T00:00:00Z
-  strictSettings(paths);
-  let clock = Date.UTC(2099, 11, 31);
-  const pi = load(paths, {}, [], undefined, null, () => clock, undefined, PLAIN_PI);
-  await pi.emit('session_start');
-  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }), /extra usage: strict/);
-  assert.deepEqual(lastStatus(pi), [KEY, BLOCKED_CHIP]);
-  clock = Date.UTC(2100, 0, 1, 0, 0, 1);
-  await pi.emit('agent_start');
-  assert.deepEqual(lastStatus(pi), [KEY, undefined], 'past the reset the session is no longer blocked');
   await pi.emit('session_shutdown');
 });
 
@@ -1805,20 +1488,6 @@ test('footer: switching to our model shows the status at the next run start, and
   pi.setProvider(undefined);
   await pi.emit('agent_end');
   assert.deepEqual(pi.shown.status, [[KEY, NOT_SIGNED_IN], [KEY, undefined]], 'no model at all is not ours either');
-  await pi.emit('session_shutdown');
-});
-
-test('footer: a strict block is shown only while our model is active', async () => {
-  const paths = dataPaths(join(scratch('ppc-ext-'), 'data'));
-  install(paths, [{ steps: [{ overageInUse: true, text: 'billed' }] }]);
-  strictSettings(paths);
-  const pi = load(paths, {}, [], undefined, null, undefined, undefined, PLAIN_PI);
-  await pi.emit('session_start');
-  await turn(pi.providers[0]!, [user('Hi')]);
-  assert.deepEqual(lastStatus(pi), [KEY, BLOCKED_CHIP]);
-  pi.setProvider('openai');
-  await pi.emit('agent_start');
-  assert.deepEqual(lastStatus(pi), [KEY, undefined]);
   await pi.emit('session_shutdown');
 });
 
@@ -1973,3 +1642,188 @@ for (const [name, model] of [['pi\'s placeholder', { provider: 'unknown', id: 'u
     assert.deepEqual(pi.shown.notify.map(([text]) => text), [KEPT, ...hint]);
   });
 }
+
+// ---- Extra Usage is told and advised, never stopped or asked about.
+const ADVICE = 'To be sure you are never billed, turn Extra Usage off at claude.ai/settings/usage.';
+const NOTICE = `Claude Code billing: requests are billed to Extra Usage (usage credits), not your Claude plan. ${ADVICE}`;
+const statusLine = (of: string) => `Extra Usage: the last report of ${of} says requests are billed to it (usage credits), not your Claude plan. ${ADVICE}`;
+const gone = (mode: string) => `Claude Code billing: the Extra usage setting is gone: pi-provider-claude no longer stops or asks when a request is billed to Extra Usage (yours was ${mode}). ${ADVICE}`;
+/** A step billed to Extra Usage in the plan window that resets at `resetsAt` (seconds). */
+const billedStep = (text: string, resetsAt = 4102444800) => ({ text, overageInUse: true, resetsAt });
+const statusOf = async (pi: ReturnType<typeof load>) => {
+  const from = pi.shown.notify.length;
+  await pi.commands.get('claude-status').handler('', pi.ctx);
+  return pi.shown.notify.slice(from).map(([m]) => m).join('\n');
+};
+const fresh = () => dataPaths(join(scratch('ppc-ext-'), 'data'));
+const OPUS = 'claude-opus-5-5';
+
+test('extra usage: billed turns go on, told once for the session and plan window, and shown in the footer and /claude-status while it lasts', async () => {
+  const paths = fresh();
+  install(paths, [{ steps: [billedStep('one'), billedStep('two'), billedStep('three', 4102531200), { text: 'four' }] }]);
+  const pi = load(paths, {}, [], undefined, null, undefined, undefined, PLAIN_PI);
+  await pi.emit('session_start');
+  const messages: Message[] = [user('Hi')];
+  const say = async () => { const r = await turn(pi.providers[0]!, messages, 'session-1', OPUS); messages.push(r.msg, user('more')); return r.msg; };
+  assert.deepEqual((await say()).content, [{ type: 'text', text: 'one' }]);
+  await until(() => lastStatus(pi)?.[1] === BILLED_CHIP, 'the footer');
+  assert.deepEqual(pi.shown.notify, [[NOTICE, 'warning']]);
+  assert.ok((await statusOf(pi)).includes(`\n${statusLine('your turns')}\n`));
+  assert.equal((await say()).stopReason, 'stop');
+  assert.equal(pi.shown.notify.filter(([m]) => m === NOTICE).length, 1, 'the same window is not told again');
+  assert.equal((await say()).stopReason, 'stop');
+  await until(() => pi.shown.notify.filter(([m]) => m === NOTICE).length === 2, 'another window is told');
+  assert.equal((await say()).stopReason, 'stop');
+  await until(() => lastStatus(pi)?.[1] === undefined, 'a report on the plan ends it');
+  assert.ok(!(await statusOf(pi)).includes('Extra Usage:'));
+  assert.equal(pi.shown.confirm.length, 0);
+  await pi.emit('session_shutdown');
+});
+
+test('extra usage: another session is told again, and it is over at the reset of the plan window', async () => {
+  const paths = fresh();
+  installWeb(paths, 'billed-resets'); // resets 2100-01-01T00:00:00Z
+  let clock = Date.UTC(2099, 11, 31);
+  const pi = load(paths, {}, [], undefined, null, () => clock, undefined, PLAIN_PI);
+  await pi.emit('session_start');
+  for (const session of ['session-1', 'session-1', 'session-2']) {
+    pi.setSession(session);
+    assert.deepEqual((await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' })).content, [{ type: 'text', text: 'the answer' }]);
+  }
+  assert.deepEqual(pi.shown.notify, [[NOTICE, 'warning'], [NOTICE, 'warning']]);
+  assert.deepEqual(lastStatus(pi), [KEY, WEB_CHIP]);
+  clock = Date.UTC(2100, 0, 1, 0, 0, 1);
+  await pi.emit('agent_start');
+  assert.notEqual(lastStatus(pi)?.[1], WEB_CHIP);
+  assert.ok(!(await statusOf(pi)).includes('Extra Usage:'));
+});
+
+test('extra usage: the last turn decides, whatever its model: after a change of model the plan is the plan', async () => {
+  const paths = fresh();
+  install(paths, [{ steps: [billedStep('one'), { text: 'two' }] }, { steps: [{ text: 'two' }] }]);
+  const pi = load(paths, {}, [], undefined, null, undefined, undefined, PLAIN_PI);
+  await pi.emit('session_start');
+  const first = await turn(pi.providers[0]!, [user('Hi')], 'session-1', OPUS);
+  await until(() => lastStatus(pi)?.[1] === BILLED_CHIP, 'the footer');
+  await turn(pi.providers[0]!, [user('Hi'), first.msg, user('more')], 'session-1', 'claude-sonnet-5-5');
+  await until(() => lastStatus(pi)?.[1] === undefined, 'the plan again');
+  assert.ok(!(await statusOf(pi)).includes('Extra Usage:'));
+  await pi.emit('session_shutdown');
+});
+
+test('extra usage: a web call on the plan does not end what the turns were told', async () => {
+  const paths = fresh();
+  install(paths, [{ steps: [billedStep('one')] }]);
+  const pi = load(paths, {}, [], undefined, null, undefined, undefined, PLAIN_PI);
+  await pi.emit('session_start');
+  await turn(pi.providers[0]!, [user('Hi')], 'session-1', OPUS);
+  await until(() => lastStatus(pi)?.[1] === BILLED_CHIP, 'the footer');
+  await pi.emit('session_shutdown');
+  installWeb(paths, 'plan');
+  await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' });
+  await pi.emit('agent_start');
+  assert.equal(lastStatus(pi)?.[1], BILLED_CHIP);
+});
+
+test('extra usage: the footer says it inside Gentle Shell and with another provider\'s model active', async () => {
+  const paths = fresh();
+  installWeb(paths, 'billed');
+  const pi = load(paths, {}, [], undefined, null, undefined, undefined, IN_GENTLE_SHELL);
+  pi.setProvider('openai');
+  await pi.emit('session_start');
+  await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' });
+  assert.deepEqual(lastStatus(pi), [KEY, WEB_CHIP]);
+  assert.ok((await statusOf(pi)).includes(`\n${statusLine('the web tools')}\n`));
+});
+
+test('extra usage: a billed web call that is cut off after its report is told', async () => {
+  const paths = fresh();
+  installWeb(paths, 'billed-crash');
+  const pi = load(paths);
+  await assert.rejects(pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }));
+  assert.deepEqual(pi.shown.notify, [[NOTICE, 'warning']]);
+});
+
+test('extra usage: without a UI the notice goes to stderr', async () => {
+  const paths = fresh();
+  installWeb(paths, 'billed');
+  const pi = load(paths);
+  pi.ctx.hasUI = false;
+  const written: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof write;
+  try { await pi.callTool('claude_web_fetch', { url: 'https://example.com/a' }); } finally { process.stderr.write = write; }
+  assert.ok(written.includes(`${NOTICE}\n`));
+  assert.deepEqual(pi.shown.notify, []);
+});
+
+test('extra usage: nothing is said on a day on the plan', async () => {
+  const paths = fresh();
+  install(paths, [{ steps: [{ text: 'one' }] }]);
+  const pi = load(paths, {}, [], undefined, null, undefined, undefined, IN_GENTLE_SHELL);
+  await pi.emit('session_start');
+  await turn(pi.providers[0]!, [user('Hi')]);
+  await pi.emit('agent_end');
+  // The fake pi lacks what idle compaction needs, and says so: nothing else is said.
+  assert.deepEqual([pi.shown.notify.filter(([m]) => !m.includes('idle compaction is off')), pi.shown.status], [[], []]);
+  assert.ok(!(await statusOf(pi)).includes('Extra'));
+  await pi.emit('session_shutdown');
+});
+
+const others = { claudeCodeContext: true, webTools: false, contextWindow: '1m', trace: true, idleCompaction: 'off', apiCost: true, webSearch: { model: 'claude-sonnet-5-5', effort: 'low' }, webFetch: { model: OPUS }, other: 1 };
+for (const mode of ['strict', 'ask']) {
+  test(`a saved extraUsage "${mode}" is told once that it no longer stops or asks, and the key goes`, async () => {
+    const paths = fresh();
+    mkdirSync(paths.data, { recursive: true });
+    const file = join(paths.data, 'settings.json');
+    writeFileSync(file, JSON.stringify({ extraUsage: mode, ...others }));
+    const pi = load(paths);
+    await pi.emit('session_start');
+    assert.deepEqual(pi.shown.notify, [[gone(mode), 'warning']]);
+    assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), others);
+    await pi.emit('session_start');
+    const later = load(paths);
+    await later.emit('session_start');
+    assert.deepEqual([pi.shown.notify.length, later.shown.notify], [1, []]);
+  });
+}
+
+test('a saved extraUsage "allow" goes with nothing said; a file without the key is not rewritten', async () => {
+  const paths = fresh();
+  mkdirSync(paths.data, { recursive: true });
+  const file = join(paths.data, 'settings.json');
+  writeFileSync(file, JSON.stringify({ extraUsage: 'allow', webTools: false }));
+  const pi = load(paths);
+  await pi.emit('session_start');
+  assert.deepEqual([pi.shown.notify, JSON.parse(readFileSync(file, 'utf8'))], [[], { webTools: false }]);
+  writeFileSync(file, '{ "webTools": false }');
+  await pi.emit('session_start');
+  assert.equal(readFileSync(file, 'utf8'), '{ "webTools": false }');
+});
+
+test('in a Gentle Shell subagent, whose notices it does not show, a saved "strict" is kept for a session that shows it', async () => {
+  const paths = fresh();
+  mkdirSync(paths.data, { recursive: true });
+  const file = join(paths.data, 'settings.json');
+  writeFileSync(file, JSON.stringify({ extraUsage: 'strict' }));
+  await load(paths, {}, [], undefined, null, undefined, undefined, { env: { ...IN_GENTLE_SHELL.env, GENTLE_PI_AGENTS_CHILD: '1' } }).emit('session_start');
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { extraUsage: 'strict' });
+  const own = load(paths, {}, [], undefined, null, undefined, undefined, IN_GENTLE_SHELL);
+  await own.emit('session_start');
+  assert.deepEqual([own.shown.notify, JSON.parse(readFileSync(file, 'utf8'))], [[[gone('strict'), 'warning']], {}]);
+});
+
+test('without a UI a saved "strict" is told on stderr and kept for the first session that can show it', async () => {
+  const paths = fresh();
+  mkdirSync(paths.data, { recursive: true });
+  const file = join(paths.data, 'settings.json');
+  writeFileSync(file, JSON.stringify({ extraUsage: 'strict' }));
+  const pi = load(paths);
+  pi.ctx.hasUI = false;
+  const written: string[] = [];
+  const write = process.stderr.write;
+  process.stderr.write = ((chunk: string) => { written.push(String(chunk)); return true; }) as typeof write;
+  try { await pi.emit('session_start'); } finally { process.stderr.write = write; }
+  assert.ok(written.includes(`${gone('strict')}\n`));
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), { extraUsage: 'strict' });
+});

@@ -34,7 +34,7 @@ test('a failure is classified by, in order: abort, a start that failed, the reas
   assert.deepEqual(classifyFailure(Object.assign(new Error('x'), { code: 'ETIMEDOUT' }), { aborted: false, stage: 'stream' }), { reason: 'timeout', phase: 'stream', code: 'ETIMEDOUT' });
   assert.deepEqual(classifyFailure(Object.assign(new Error('x'), { code: 'EPIPE' }), { aborted: false, stage: 'stream' }), { reason: 'system-error', phase: 'stream', code: 'EPIPE' });
   assert.deepEqual(classifyFailure(Object.assign(new Error('x'), { name: 'TimeoutError' }), { aborted: false, stage: 'stream' }), { reason: 'timeout', phase: 'stream' });
-  const stages = { setup: 'setup-failed', 'extra-usage': 'extra-usage-stopped', continue: 'continue-failed', binary: 'binary-unavailable', spawn: 'start-failed', stream: 'unclassified' } as const;
+  const stages = { setup: 'setup-failed', continue: 'continue-failed', binary: 'binary-unavailable', spawn: 'start-failed', stream: 'unclassified' } as const;
   for (const [stage, reason] of Object.entries(stages)) assert.deepEqual(classifyFailure(new Error('x'), { aborted: false, stage: stage as keyof typeof stages }), { reason, phase: stage });
   assert.deepEqual(classifyFailure(undefined, { aborted: false, stage: 'stream' }), { reason: 'unclassified', phase: 'stream' });
 });

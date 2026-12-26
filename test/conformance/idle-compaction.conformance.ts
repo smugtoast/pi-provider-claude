@@ -17,7 +17,7 @@ import { fakeInstall, pinnedBinary, sealNetwork } from './claude.ts';
 import { sharedPrefix, startMockApi, uncached, type Captured, type MockApi } from './mock-api.ts';
 import { until } from '../fixtures/until.ts';
 
-const SETTINGS: ClaudeSettings = { claudeCodeContext: false, extraUsage: 'allow', webTools: true, contextWindow: '400k', trace: true };
+const SETTINGS: ClaudeSettings = { claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true };
 const MODEL = claudeModel('claude-sonnet-5-5')!;
 const SYSTEM = 'You are pi, a coding agent. IDLE-COMPACTION-SYSTEM-MARKER';
 const TOOL = { name: 'read_note', description: 'Read a note by name.', parameters: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] } };

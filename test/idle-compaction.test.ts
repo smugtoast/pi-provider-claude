@@ -55,14 +55,14 @@ interface World {
   trace(): any[];
 }
 
-function setup(script: unknown[], options: { idle?: IdleCompaction; trace?: boolean; delayMs?: number; openTrace?: typeof openTrace; extraUsage?: 'ask' | 'strict' | 'allow' } = {}): World {
+function setup(script: unknown[], options: { idle?: IdleCompaction; trace?: boolean; delayMs?: number; openTrace?: typeof openTrace } = {}): World {
   const paths = dataPaths(join(scratch('ppc-idle-ext-'), 'data'));
   mkdirSync(join(paths.binDir, CLAUDE_CODE_VERSION), { recursive: true });
   writeFileSync(binaryPath(paths), `#!/bin/sh\nif [ "$1" = --version ]; then echo "${CLAUDE_CODE_VERSION} (Claude Code)"; exit 0; fi\nexec "${process.execPath}" "${FAKE}" "$@"\n`, { mode: 0o700 });
   mkdirSync(paths.configDir, { recursive: true });
   writeFileSync(join(paths.configDir, '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: 'fake' } }));
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
-  writeClaudeSettings(paths.data, { claudeCodeContext: false, extraUsage: options.extraUsage ?? 'strict', trace: options.trace ?? true, idleCompaction: options.idle ?? '200k' });
+  writeClaudeSettings(paths.data, { claudeCodeContext: false, trace: options.trace ?? true, idleCompaction: options.idle ?? '200k' });
 
   const providers: Provider[] = [];
   const handlers = new Map<string, ((event: any, ctx: any) => unknown)[]>();
@@ -235,7 +235,7 @@ test('it does not fire with the setting off, without a UI, on another provider, 
 test('the setting is read when it fires, so turning it off while waiting stops it', async () => {
   const w = setup(SCRIPT, { delayMs: 150 });
   await w.turn('hello');
-  writeClaudeSettings(w.paths.data, { claudeCodeContext: false, extraUsage: 'strict', idleCompaction: 'off' });
+  writeClaudeSettings(w.paths.data, { claudeCodeContext: false, idleCompaction: 'off' });
   await sleep(400);
   assert.equal(w.compactions.length, 0);
 });
@@ -293,19 +293,6 @@ test('a summary turn that calls a tool cancels the compaction: nothing falls bac
   await sleep(DELAY * 3);
   assert.equal(w.compactions.length, 1, 'it does not try again until the conversation goes on');
   assert.equal(w.trace().filter((e) => e.event === 'idle-compaction').length, 1, 'once, though pi\'s own error followed');
-});
-
-test('a summary billed to Extra Usage in ask mode cancels the compaction without asking: the owner is told why, the dialog never shows, and the trace says so', async () => {
-  const w = setup([{ steps: [{ text: 'one' }, { overageInUse: true, text: 'SUMMARY' }] }], { extraUsage: 'ask' });
-  const asked: string[] = [];
-  w.ctx.ui.confirm = async (title: string) => { asked.push(title); return true; };
-  await w.turn('hello');
-  await until(() => w.notices.length === 1, 'the cancel');
-  assert.deepEqual([w.appended.length, w.defaults.length], [0, 0]);
-  assert.deepEqual(asked, [], 'no Extra Usage dialog');
-  assert.deepEqual(w.notices[0], ['Idle compaction skipped: the summary would be billed to Extra Usage, which is not asked while you are away. The conversation is as it was; pi\'s own compaction still applies when it needs it.', 'warning']);
-  const [event] = w.trace().filter((e) => e.event === 'idle-compaction');
-  assert.deepEqual([event.outcome, event.reason], ['cancelled', 'extra-usage']);
 });
 
 test('a summary turn that fails or is empty cancels the compaction with its reason', async () => {

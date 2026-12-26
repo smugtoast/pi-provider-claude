@@ -66,6 +66,8 @@ process.stdin.on('end', () => {
     rateLimit({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: 4102444800 });
     return out({ type: 'result', is_error: true, subtype: 'success', result: 'Claude AI usage limit reached' });
   }
+  // A run on the plan, which reports so.
+  if (mode === 'plan') { rateLimit({ status: 'allowed', isUsingOverage: false }); useTool(); return out({ type: 'result', is_error: false, result: 'the page text', usage }); }
   // What Claude Code answers when there is no sign-in: a result error whose subtype still says `success`.
   if (mode === 'not-logged-in') return out({ type: 'result', is_error: true, subtype: 'success', result: 'Not logged in · Please run /login' });
   if (mode === 'other-failure') return out({ type: 'result', is_error: true, subtype: 'success', result: 'Something else went wrong' });

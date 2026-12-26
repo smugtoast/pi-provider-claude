@@ -9,11 +9,10 @@ import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
-import { blockedMessage, classifiedMessage, declinedMessage, guardExtraUsage, limitMessage, sideTurnMessage, type RateLimitInfo } from '../../src/billing.ts';
+import { classifiedMessage, limitMessage, type RateLimitInfo } from '../../src/billing.ts';
 import { PROVIDER_ID } from '../../src/env.ts';
 import { gentleConfigHome, syncOverlay } from '../../src/gentle-shell.ts';
 import { claudeModels } from '../../src/models.ts';
-import type { ClaudeSettings } from '../../src/settings.ts';
 import { PENDING_NOTE, UsageTracker, USAGE_SOURCE_EVENT, USAGE_SOURCE_SCHEMA, usageSource } from '../../src/usage.ts';
 import { loadGentleShell, type GentleShell } from './load.ts';
 
@@ -145,20 +144,11 @@ test('usage cooldown: the pending snapshot (nothing known yet) cools nothing dow
 
 test('quota: our plan-limit and Extra Usage messages are classified as quota, which Gentle Shell answers with its fallback', { skip }, async () => {
   const resets = sec(FIVE_HOUR_RESET);
-  const strict = await guardExtraUsage({}, { extraUsage: 'strict' } as ClaudeSettings, 'session').then(() => undefined, (error: Error) => error.message);
-  assert.ok(strict, 'the strict guard throws');
   const messages: Record<string, string> = {
     'the 5h limit (limitMessage)': limitMessage({ status: 'rejected', rateLimitType: 'five_hour', resetsAt: resets }),
     'the weekly limit (limitMessage)': limitMessage({ status: 'rejected', rateLimitType: 'seven_day', resetsAt: resets }),
     'the weekly Opus limit (limitMessage)': limitMessage({ status: 'rejected', rateLimitType: 'seven_day_opus' }),
     'a limit with no window (limitMessage)': limitMessage({ status: 'rejected' }),
-    'strict mode (guardExtraUsage)': strict,
-    'a session blocked after Extra Usage (blockedMessage)': blockedMessage(),
-    'a block with its end (blockedMessage)': blockedMessage(FIVE_HOUR_RESET),
-    'Extra Usage not accepted, a turn (declinedMessage)': declinedMessage('turn'),
-    'Extra Usage not accepted, a turn nobody can answer (declinedMessage)': declinedMessage('turn', false),
-    'Extra Usage not accepted, a web call (declinedMessage)': declinedMessage('call'),
-    'a side turn (sideTurnMessage)': sideTurnMessage(),
     'Anthropic refusing a request it billed as Extra Usage (classifiedMessage)': classifiedMessage('Third-party apps now draw from your extra usage'),
   };
   for (const [name, errorMessage] of Object.entries(messages)) {

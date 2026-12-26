@@ -23,7 +23,7 @@ const roots: string[] = [];
 after(() => { for (const r of roots) rmSync(r, { recursive: true, force: true }); });
 
 const NUDGE = '[Your previous response had no visible output. Please continue and produce a user-visible response.]';
-const settings = (): ClaudeSettings => ({ claudeCodeContext: false, extraUsage: 'strict', webTools: true, contextWindow: '400k', trace: true });
+const settings = (): ClaudeSettings => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k', trace: true });
 
 function setup(script: unknown[]) {
   const root = mkdtempSync(join(tmpdir(), 'ppc-followup-'));

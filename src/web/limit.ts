@@ -8,11 +8,10 @@ export const WEB_CONCURRENCY = 4;
 
 export interface Limiter {
   /**
-   * Runs `task` when a slot is free, in the order the calls came. A call that waited runs `beforeStart` as it leaves the
-   * queue, and its throw fails the call without running `task`. An abort of `signal` while it waits takes it out of the
+   * Runs `task` when a slot is free, in the order the calls came. An abort of `signal` while it waits takes it out of the
    * queue at once and fails it as a cancelled call. The slot is free again whenever `task` ends, however it ends.
    */
-  run<T>(task: () => Promise<T>, options?: { signal?: AbortSignal; beforeStart?: () => void }): Promise<T>;
+  run<T>(task: () => Promise<T>, options?: { signal?: AbortSignal }): Promise<T>;
 }
 
 const cancelled = () => new ClaudeRunError('failed', 'cancelled');
@@ -27,7 +26,7 @@ export function createLimiter(max: number): Limiter {
     if (next) { active++; next(); }
   };
   return {
-    async run(task, { signal, beforeStart } = {}) {
+    async run(task, { signal } = {}) {
       if (signal?.aborted) throw cancelled();
       if (active < max && queue.length === 0) active++;
       else {
@@ -37,14 +36,8 @@ export function createLimiter(max: number): Limiter {
           signal?.addEventListener('abort', onAbort, { once: true });
           queue.push(start);
         });
-        // It owns a slot now; the session may have been blocked, or the call cancelled, while it waited.
-        try {
-          if (signal?.aborted) throw cancelled();
-          beforeStart?.();
-        } catch (error) {
-          release();
-          throw error;
-        }
+        // It owns a slot now; the call may have been cancelled while it waited.
+        if (signal?.aborted) { release(); throw cancelled(); }
       }
       try { return await task(); } finally { release(); }
     },

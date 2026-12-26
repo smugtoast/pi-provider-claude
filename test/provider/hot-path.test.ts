@@ -30,7 +30,7 @@ function setup(script: unknown[], options: Partial<ServiceOptions> & { split?: {
   writeFileSync(join(paths.configDir, 'script.json'), JSON.stringify(script));
   if (options.split) writeFileSync(join(paths.configDir, 'split.json'), JSON.stringify(options.split));
   const { split: _split, ...rest } = options;
-  const service = openClaudeService({ paths, binary: async () => options.split ? SPLIT : FAKE, settings: () => ({ claudeCodeContext: false, extraUsage: 'strict', webTools: true, contextWindow: '400k' }), ...rest });
+  const service = openClaudeService({ paths, binary: async () => options.split ? SPLIT : FAKE, settings: () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k' }), ...rest });
   return { paths, service };
 }
 type Env = ReturnType<typeof setup>;

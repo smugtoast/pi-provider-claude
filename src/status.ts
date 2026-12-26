@@ -2,7 +2,7 @@
 // Gentle Shell and RPC clients all show) for the states the owner must act on, and the plan usage text of `/claude-status`.
 // Nothing here reads a file or runs a process: the extension passes in what it knows.
 import type { ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { localTime } from './billing.ts';
+import { localTime, type Billed } from './billing.ts';
 import { PENDING_NOTE, type ProviderUsage } from './usage.ts';
 
 /** The footer status key: the extension's own, so it never replaces or clears another extension's status. */
@@ -14,8 +14,8 @@ export type BinaryState = 'ok' | 'missing' | 'replaced';
 export interface StatusInputs {
   binary: BinaryState;
   signedIn: boolean | 'unknown';
-  /** The session is stopped by Extra Usage in strict mode. */
-  blocked: boolean;
+  /** Whose requests are billed to Extra Usage now, if any. */
+  extraUsage?: Billed;
   /** The plan usage to show when nothing else needs saying (plain pi); absent where a harness shows it itself. */
   usage?: ProviderUsage;
 }
@@ -36,14 +36,14 @@ export function usageFigure(usage: ProviderUsage): string | undefined {
 }
 
 /**
- * The footer status: what the owner must act on first (Claude Code missing or replaced, not signed in, Extra Usage blocked),
+ * The footer status: what the owner must act on first (Claude Code missing or replaced, not signed in, billed to Extra Usage),
  * else the usage figure when it is given, else nothing. The binary comes before the sign-in as `/claude-login` fixes both.
  */
-export function statusText({ binary, signedIn, blocked, usage }: StatusInputs): string | undefined {
+export function statusText({ binary, signedIn, extraUsage, usage }: StatusInputs): string | undefined {
   if (binary === 'missing') return 'Claude Code unavailable: run /claude-login';
   if (binary === 'replaced') return 'Claude Code updated by another session: restart pi';
   if (signedIn === false) return 'Claude: not signed in, run /claude-login';
-  if (blocked) return 'Claude: Extra Usage blocked (strict)';
+  if (extraUsage) return `Claude${extraUsage === 'web' ? ' web tools' : ''}: billed to Extra Usage (turn it off at claude.ai/settings/usage)`;
   const figure = usage && usageFigure(usage);
   return figure ? `Claude ${figure}` : undefined;
 }
@@ -61,29 +61,6 @@ export class FooterStatus {
       ctx.ui.setStatus(STATUS_KEY, text);
       this.shown = text;
     } catch { /* a replaced session's context */ }
-  }
-}
-
-/** A map that tells when it changed: the strict blocks, so the footer follows them without the guard knowing of it. */
-export class WatchedMap<K, V> extends Map<K, V> {
-  changed: () => void = () => {};
-
-  override set(key: K, value: V): this {
-    super.set(key, value);
-    this.changed();
-    return this;
-  }
-
-  override delete(key: K): boolean {
-    const had = super.delete(key);
-    if (had) this.changed();
-    return had;
-  }
-
-  override clear(): void {
-    const had = this.size > 0;
-    super.clear();
-    if (had) this.changed();
   }
 }
 

@@ -67,7 +67,7 @@ function conversation() {
   seen = [];
   const open = () => {
     const s = openClaudeService({ paths: made.paths, binary: async () => made.binary,
-      settings: () => ({ claudeCodeContext: false, extraUsage: 'allow', webTools: true, contextWindow: '400k' }) });
+      settings: () => ({ claudeCodeContext: false, webTools: true, contextWindow: '400k' }) });
     services.push(s);
     return s;
   };
