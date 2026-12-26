@@ -15,12 +15,15 @@ import { until } from './fixtures/until.ts';
 const test = (name: string, fn: () => Promise<void>) =>
   nodeTest(name, { timeout: 30_000, skip: process.platform === 'win32' && 'process groups are POSIX' }, fn);
 
-/** A stand-in that records its pid and its `sleep`'s, then does `then`. */
+/**
+ * A stand-in that does `then`, and records its pid and its `sleep`'s first, or where `then` has a line `ready`: the test acts
+ * as soon as they are there, so what it relies on (a lock taken, a signal ignored) has to be done before.
+ */
 function standIn(then: string) {
   const root = scratch('ppc-left-');
   const binary = join(root, 'claude');
   const pids = join(root, 'pids');
-  writeFileSync(binary, `#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\necho "$$ $!" > '${pids}.new'\nmv '${pids}.new' '${pids}'\n${then}\n`);
+  writeFileSync(binary, `#!/bin/sh\nsleep 300 >/dev/null 2>&1 &\nslept=$!\nready() { echo "$$ $slept" > '${pids}.new'; mv '${pids}.new' '${pids}'; }\n${/^ready$/m.test(then) ? '' : 'ready\n'}${then}\n`);
   chmodSync(binary, 0o700);
   const started = () => until(() => {
     try { return readFileSync(pids, 'utf8').trim().split(' ').map(Number); } catch { return false; }
@@ -77,6 +80,7 @@ test('pi killed outright: a web run\'s Claude Code and what it started end too',
 /** Takes the lock as the process `holder`, then, once its input ends, renews for `seconds`, records it, and goes on. */
 const renews = (seconds: number, done: string, holder = '$$') => `lock="$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"
 mkdir -p "$lock" && printf '{"pid":%s,"procStart":"1"}' ${holder} > "$lock.owner"
+ready
 cat >/dev/null
 sleep ${seconds} && echo ok > '${done}'
 rm -f "$lock.owner"; rmdir "$lock"
@@ -97,7 +101,7 @@ test('pi killed outright: a renewal that does not end is waited for about 10 s, 
   assert.ok(Date.now() - started >= 9_000, 'it was waited for');
 });
 
-test('pi killed outright: a program that ignores SIGTERM and renews nothing is ended at once', () => killedHostLeavesNothing(conversation, `trap '' TERM\nexec sleep 300`));
+test('pi killed outright: a program that ignores SIGTERM and renews nothing is ended at once', () => killedHostLeavesNothing(conversation, `trap '' TERM\nready\nexec sleep 300`));
 
 test('pi killed outright: a renewal under way in a config folder whose path has a space is not cut', async () => {
   const done = join(scratch('ppc-renew-'), 'done');
@@ -121,6 +125,7 @@ const lock = 'lock="$CLAUDE_CONFIG_DIR/.oauth_refresh.lock"\nmkdir -p "$lock"';
 test('pi killed outright: a renewal whose lock has no holder named yet is given a moment, and is not cut', async () => {
   const done = join(scratch('ppc-renew-'), 'done');
   await killedHostLeavesNothing(conversation, `${lock}
+ready
 cat >/dev/null
 sleep 0.05
 printf '{"pid":%s}' $$ > "$lock.owner"
@@ -137,6 +142,7 @@ test('pi killed outright: a lock being released, its holder\'s name gone already
     return conversation(binary, root);
   }, `${lock}
 printf '{"pid":%s}' $$ > "$lock.owner"
+ready
 cat >/dev/null
 sleep 0.5
 rm -f "$lock.owner"; sleep 0.07; rmdir "$lock"
@@ -145,7 +151,7 @@ exec sleep 300`);
 });
 
 test('pi killed outright: a lock that never gets a holder\'s name keeps Claude Code alive for a moment only', () =>
-  killedHostLeavesNothing(conversation, `${lock}\nexec sleep 300`, 1_000));
+  killedHostLeavesNothing(conversation, `${lock}\nready\nexec sleep 300`, 1_000));
 
 // One left unnamed by an earlier kill is there before Claude Code starts, so it is not the lock of this one's renewal.
 test('pi killed outright: a lock left unnamed before Claude Code started gets no moment, in which it could ask the API', async () => {
