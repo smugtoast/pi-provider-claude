@@ -1,5 +1,39 @@
 # Changelog
 
+## [1.0.0-rc.3](https://github.com/smugtoast/pi-provider-claude/compare/v1.0.0-rc.2...v1.0.0-rc.3) (2026-12-26)
+
+
+### ⚠ BREAKING CHANGES
+
+* the extraUsage setting (strict, ask, allow) and allow-session are removed: nothing stops or asks any more. Turn Extra Usage off at claude.ai/settings/usage to never be billed.
+
+### Features
+
+* choose the model and effort of each web tool ([#102](https://github.com/smugtoast/pi-provider-claude/issues/102)) ([ac7771f](https://github.com/smugtoast/pi-provider-claude/commit/ac7771f7d03965915315d70680d1fe8554c66179))
+* learn the models Claude Code reports in initialize ([#91](https://github.com/smugtoast/pi-provider-claude/issues/91)) ([04b3eae](https://github.com/smugtoast/pi-provider-claude/commit/04b3eae1e43142308db1d9754fb60e5c6f2271ba))
+* offer Claude Opus 5.6 and Sonnet 5.6 on Claude Code 2.1.354 ([#90](https://github.com/smugtoast/pi-provider-claude/issues/90)) ([c8fbf06](https://github.com/smugtoast/pi-provider-claude/commit/c8fbf0678e6b105781d1648059df7f78d0e94320))
+* price the API-equivalent cost from the extension's own table ([#100](https://github.com/smugtoast/pi-provider-claude/issues/100)) ([5190fbe](https://github.com/smugtoast/pi-provider-claude/commit/5190fbe6f1ae6af44f8c4cb50429a3a83656509f))
+* tell about Extra Usage instead of stopping or asking ([#112](https://github.com/smugtoast/pi-provider-claude/issues/112)) ([de1d260](https://github.com/smugtoast/pi-provider-claude/commit/de1d260d18b0e96691848dc81f354549299401c1))
+* **trace:** summarize all sessions with /claude-trace all, and tell compactions and false breaks from real ones ([#94](https://github.com/smugtoast/pi-provider-claude/issues/94)) ([ff54102](https://github.com/smugtoast/pi-provider-claude/commit/ff54102453318af50de8d998cc3f0a6785c9538f))
+
+
+### Bug Fixes
+
+* do not start Claude Code when the account email may still be in its profile ([#111](https://github.com/smugtoast/pi-provider-claude/issues/111)) ([7de05db](https://github.com/smugtoast/pi-provider-claude/commit/7de05dba6c78da6ca12fcc88401f1f84690ef46a))
+* end Claude Code when pi is killed or a run is cancelled ([#110](https://github.com/smugtoast/pi-provider-claude/issues/110)) ([43b0cd3](https://github.com/smugtoast/pi-provider-claude/commit/43b0cd328974d051000bdbe13ce714264aadadfa))
+* have pi count the provider as configured as soon as it loads ([#104](https://github.com/smugtoast/pi-provider-claude/issues/104)) ([4fa0dd0](https://github.com/smugtoast/pi-provider-claude/commit/4fa0dd0d23a9544565eb5d04d8a394723c64c171))
+* **provider:** report the real context size to pi, and close processes left waiting for a tool ([#93](https://github.com/smugtoast/pi-provider-claude/issues/93)) ([153610f](https://github.com/smugtoast/pi-provider-claude/commit/153610f316d609e5d71fd58959a65490ff3732ae))
+
+
+### Performance Improvements
+
+* **provider:** fingerprint only the new messages of a conversation ([#97](https://github.com/smugtoast/pi-provider-claude/issues/97)) ([2ef8a45](https://github.com/smugtoast/pi-provider-claude/commit/2ef8a4591f18c8cf160ef2f366fd73bfc28b6045))
+
+
+### Documentation
+
+* number a breaking candidate as the next one of 1.0.0 ([#113](https://github.com/smugtoast/pi-provider-claude/issues/113)) ([0ca227a](https://github.com/smugtoast/pi-provider-claude/commit/0ca227a6af5796f90ecbefad7ffa46701be04603))
+
 ## [1.0.0-rc.2](https://github.com/smugtoast/pi-provider-claude/compare/v1.0.0-rc.1...v1.0.0-rc.2) (2026-12-18)
 
 
